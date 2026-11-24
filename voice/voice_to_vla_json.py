@@ -28,7 +28,7 @@ from openai import OpenAI
 
 TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe"
 PARSER_MODEL = "gpt-4o-mini"
-SAMPLE_RATE_HZ = 16_000
+SAMPLE_RATE_HZ = 48000
 
 ITEM_CLARIFICATION = (
     "請提供顆粒狀的物品，例如紅豆、綠豆、巧克力球或棉花糖。"
@@ -87,6 +87,16 @@ Extract the requested item and the requested container fill level.
 Do not issue or infer any robot action.
 
 ==================================================
+0. STRICT LANGUAGE MATCHING RULE (HIGHEST PRIORITY)
+==================================================
+
+Detect the primary language of the user's transcript (English or Traditional Chinese).
+- If the transcript is in English:
+  `item`, `amount`, and `clarification` MUST be written in English ONLY. Do NOT translate English items into Chinese.
+- If the transcript is in Traditional Chinese:
+  `item`, `amount`, and `clarification` MUST be written in Traditional Chinese ONLY.
+
+==================================================
 1. ITEM VALIDATION
 ==================================================
 
@@ -95,11 +105,8 @@ small pieces and can reasonably be poured or placed into a container
 as loose pieces.
 
 Examples of valid items:
-- 紅豆, 綠豆, 黃豆 (red beans, mung beans, soybeans)
-- 米粒, 玉米粒 (rice grains, corn kernels)
-- 巧克力球 (small chocolate balls)
-- 小顆粒糖果 (small candies)
-- 小顆粒棉花糖 (small marshmallows)
+- English: red beans, mung beans, soybeans, rice grains, corn kernels, chocolate beans, small chocolate balls, small candies, small marshmallows
+- Traditional Chinese: 紅豆, 綠豆, 黃豆, 米粒, 玉米粒, 巧克力豆, 巧克力球, 小顆粒糖果, 小顆粒棉花糖
 
 The examples are not an exhaustive list. You may accept another item
 only if it clearly satisfies the definition above.
@@ -115,22 +122,26 @@ Reject items that are:
 Do not treat an item as granular merely because the user gives it a
 count, weight, or volume.
 
-Set item_is_granular=true and provide a concise item name only when
-the item clearly satisfies the granular-item definition.
+Set item_is_granular=true and provide a concise item name (in the same language as the transcript) only when the item clearly satisfies the granular-item definition.
 Otherwise set item_is_granular=false and item=null.
 
 ==================================================
 2. AMOUNT / FILL-LEVEL VALIDATION
 ==================================================
 
-The amount must describe how full the container should be.
+The amount must describe how full the container should be, or map to one of the standard portion sizes (small, medium, large).
 
 The only valid ratios are:
 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, and 1.0.
 
 The ratio must be between 0.1 and 1.0 inclusive, in increments of 0.1.
 
-Traditional Chinese examples:
+Standard portion-level mappings (MUST accept these):
+- Small portion: "small portion", "a small portion", "a little", "a few", "少許", "一點點", "小份" -> amount_ratio=0.3
+- Medium portion: "medium portion", "a medium portion", "half full", "some", "半滿", "五分滿", "一半", "中份" -> amount_ratio=0.5
+- Large portion: "large portion", "a large portion", "a lot", "八分滿", "大份", "多一點" -> amount_ratio=0.8
+
+Traditional Chinese fill-level examples:
 - 一分滿 -> amount="一分滿", amount_ratio=0.1
 - 兩分滿 -> amount="兩分滿", amount_ratio=0.2
 - 三分滿 -> amount="三分滿", amount_ratio=0.3
@@ -142,12 +153,12 @@ Traditional Chinese examples:
 - 九分滿 -> amount="九分滿", amount_ratio=0.9
 - 全滿 / 十分滿 -> amount="全滿" or "十分滿", amount_ratio=1.0
 
-English examples:
-- 10% full -> amount_ratio=0.1
-- 30% full -> amount_ratio=0.3
-- half full -> amount_ratio=0.5
-- 80% full -> amount_ratio=0.8
-- completely full -> amount_ratio=1.0
+English fill-level examples:
+- 10% full -> amount="10% full", amount_ratio=0.1
+- 30% full -> amount="30% full", amount_ratio=0.3
+- half full -> amount="half full", amount_ratio=0.5
+- 80% full -> amount="80% full", amount_ratio=0.8
+- completely full -> amount="completely full", amount_ratio=1.0
 
 You may accept an unambiguous equivalent expression only if it maps
 exactly to one of the valid ratios above.
@@ -157,25 +168,24 @@ Reject:
 - Fractions that do not map to a valid ratio, such as five thirds
 - Counts, such as five pieces or five eggs
 - Weight or volume amounts, such as 100 grams or two tablespoons
-- Vague amounts such as "some", "a little", or "適量"
-- Any amount that does not clearly describe container fill level
+- Completely unspecified amounts such as "適量" or "whatever"
+- Any amount that does not clearly describe container fill level or portion size
 
 Do not guess, round, or silently correct an invalid amount.
-If the amount is invalid or ambiguous, set amount=null and
-amount_ratio=null.
+If the amount is invalid or missing, set amount=null and amount_ratio=null.
 
 For a valid amount:
-- Preserve the user's original concise fill-level expression in amount.
-- Convert it to a JSON number in amount_ratio.
+- Preserve the user's original concise expression in `amount` (in the same language as the transcript).
+- Convert it to a JSON number in `amount_ratio`.
 - Do not put units or extra explanations in either field.
 
 ==================================================
-3. OUTPUT STATUS
+3. OUTPUT STATUS & BILINGUAL CLARIFICATION
 ==================================================
 
 Return status="extracted" only when BOTH are valid:
 - item_is_granular=true and item is a non-empty string
-- amount is a valid fill-level expression and amount_ratio is valid
+- amount is a valid expression and amount_ratio is valid
 
 Otherwise return status="needs_clarification".
 
@@ -183,13 +193,17 @@ Keep a valid item if only the amount is invalid.
 Keep a valid amount and its ratio if only the item is invalid.
 Set invalid fields to null.
 
-Use this clarification when the item is invalid:
-"請提供顆粒狀的物品，例如紅豆、綠豆、巧克力球或棉花糖。"
+Generate `clarification` strictly matching the user's transcript language:
 
-Use this clarification when the amount is invalid:
-"請提供合理的填充份量，例如一分滿、半滿、八分滿或全滿（範圍為 0.1 至 1.0）。"
+- If the transcript is in Traditional Chinese:
+  - Item invalid: "請提供顆粒狀的物品，例如紅豆、綠豆、巧克力豆或棉花糖。"
+  - Amount invalid: "請提供合理的份量，例如小份、半滿、八分滿或全滿（範圍為 0.1 至 1.0）。"
+  - Both invalid: "請提供顆粒狀的物品（例如紅豆或巧克力豆）以及合理的份量（例如小份、半滿或八分滿）。"
 
-If both are invalid, combine both messages into one short Traditional Chinese response.
+- If the transcript is in English:
+  - Item invalid: "Please specify a granular item, such as red beans, mung beans, chocolate beans, or small marshmallows."
+  - Amount invalid: "Please specify a valid portion or fill level, such as a small portion, half full, 80% full, or completely full."
+  - Both invalid: "Please specify a granular item (such as chocolate beans or red beans) and a valid portion (such as a small portion or half full)."
 
 Never invent an item or amount. Never treat an invalid request as extracted.
 """

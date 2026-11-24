@@ -13,6 +13,7 @@ version = "0.1.0"
 
 [dependencies]
 python = "3.11.*"
+ffmpeg = ">=7.1.1,<10"
 
 [feature.robot.dependencies]
 ros-jazzy-desktop = ">=0.11.0,<0.12"
@@ -53,4 +54,7 @@ default = { features = ["robot"] }
 
 [environments.voice-test]
 features = ["voice"]
+
+[pypi-dependencies]
+edge-tts = ">=7.3.1, <8"
 
