@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "source": "voice",
+  "transcript": "幫我拿8分滿的紅豆",
+  "status": "extracted",
+  "item": "紅豆",
+  "amount": "八分滿",
+  "amount_ratio": 0.8,
+  "clarification": ""
+}
