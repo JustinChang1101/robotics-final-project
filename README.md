@@ -225,4 +225,3 @@ git push -u origin <你的分支名稱>
 
 ### 問題 6：執行時出現 `command not found`（如 `edge-tts` 或 `ffmpeg` 找不到）
 - **原因**：忘記先執行 `pixi shell` 進入獨立環境，或當前分支尚未安裝該套件。
-- **解決方式**：確認提示字元前方有 `(robotics-final-project)`，再執行對應的 `pixi install` 或 `pixi add` 指令。

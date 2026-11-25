@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "source": "voice",
+  "transcript": "給我一杯全滿的糖",
+  "status": "extracted",
+  "item": "糖",
+  "amount": "全滿",
+  "amount_ratio": 1.0,
+  "clarification": ""
+}
