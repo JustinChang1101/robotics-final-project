@@ -225,3 +225,40 @@ git push -u origin <你的分支名稱>
 
 ### 問題 6：執行時出現 `command not found`（如 `edge-tts` 或 `ffmpeg` 找不到）
 - **原因**：忘記先執行 `pixi shell` 進入獨立環境，或當前分支尚未安裝該套件。
+
+---
+
+## 6. GitHub Pull Request 合併（Merge）與後續開發規範
+
+當功能分支（如 `feature/voice`）測試完成並準備併入 `main` 時，請在 GitHub 網頁發起 Pull Request，並依照以下規範操作。
+
+### 6.1 Pull Request 三種合併方式選擇
+
+點擊綠色 `Merge pull request` 按鈕時，統一使用預設的 **Create a merge commit**：
+
+1. **Create a merge commit（預設推薦）**：完整保留功能分支的所有修改紀錄，並在 `main` 產生一個合併節點。支援合併後繼續沿用原分支進行下一階段開發。
+2. **Squash and merge**：將所有修改紀錄壓縮成單一紀錄併入 `main`。因會改寫歷史紀錄，採用此方式後必須刪除原分支，不可繼續沿用。
+3. **Rebase and merge**：將修改紀錄重新接在 `main` 尾端成單一直線。同樣會改寫紀錄編號，不建議在共用分支上使用。
+
+### 6.2 合併後繼續沿用同一個分支開發（推薦流程）
+
+若希望在合併後繼續使用原分支（例如在 `feature/voice` 繼續開發 ROS 2 Topic 串接功能）：
+
+1. 在 GitHub 網頁按下 `Confirm merge` 完成合併後，**不要點擊隨後出現的 `Delete branch` 按鈕**。
+2. 每次準備開始新一輪程式修改前，務必先在終端機（Linux Bash 或 Windows PowerShell 皆同）執行以下指令，將 `main` 的最新狀態同步回功能分支，避免下次合併時發生衝突：
+
+```bash
+# 步驟 1：切換回 main 分支
+git switch main
+
+# 步驟 2：將 GitHub 上剛合併完成的最新 main 拉回本機
+git pull
+
+# 步驟 3：切回你的功能分支
+git switch feature/voice
+
+# 步驟 4：將 main 的最新進度併入功能分支，對齊起跑點
+git merge main
+
+# 步驟 5：將對齊後的狀態同步推上 GitHub
+git push
