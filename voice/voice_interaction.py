@@ -35,7 +35,8 @@ def speak(text: str, lang: str = "zh"):
     ], check=True)
 
     # 3. 透過已驗證的 paplay 播放
-    subprocess.run(["paplay", wav_file], check=True)
+    subprocess.run(["paplay", wav_file], check=True) # MIRA
+    #subprocess.run(["ffplay", "-nodisp", "-autoexit", mp3_file], check=True) # windows
 
 def run_voice_command_loop():
     # 開場白（曉臻模型本身支援中英夾雜發音，讓使用者知道中英文都能講）
@@ -46,7 +47,8 @@ def run_voice_command_loop():
         subprocess.run([
             "python", "voice_to_vla_json.py",
             "--seconds", "5",
-            "--device", "36",
+            "--device", "36", # MIRA
+            #"--device", "1", # your microphone ID
             "--output", "command.json"
         ], check=True)
 
