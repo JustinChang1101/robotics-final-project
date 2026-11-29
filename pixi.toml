@@ -8,41 +8,44 @@ version = "0.1.0"
 [tasks]
 
 # ==========================================
-# Default environment: Linux / Robot
+# Shared dependencies: Linux / Windows
 # ==========================================
 
 [dependencies]
 python = "3.11.*"
 ffmpeg = ">=7.1.1,<10"
-
-[feature.robot.dependencies]
-ros-jazzy-desktop = ">=0.11.0,<0.12"
 opencv = ">=4.11.0,<5"
-portaudio = ">=19.7.0,<20"
-
-[feature.robot.pypi-dependencies]
-openai = ">=3.57.0,<4"
-sounddevice = ">=0.5.0,<1"
-numpy = ">=1.26,<3"
-
-[feature.robot]
-platforms = ["linux-64", "linux-aarch64"]
-
-# ==========================================
-# Voice environment: Windows / Voice testing
-# ==========================================
-
-[feature.voice.dependencies]
 portaudio = ">=19.7.0,<20"
 ca-certificates = ">=2026.11.20,<2027"
 certifi = ">=2026.11.20,<2027"
 
-[feature.voice.pypi-dependencies]
+[pypi-dependencies]
+edge-tts = ">=7.3.1, <8"
 openai = ">=3.57.0,<4"
 sounddevice = ">=0.5.0,<1"
 numpy = ">=1.26,<3"
+ultralytics = ">=8.3.0"
+pyyaml = ">=6.0"
 
-[feature.voice]
+
+
+# ==========================================
+# Default environment: Linux / Robot
+# ==========================================
+
+[feature.robot.dependencies]
+ros-jazzy-desktop = ">=0.11.0,<0.12"
+
+[feature.robot]
+platforms = ["linux-64", "linux-aarch64"]
+
+
+
+# ==========================================
+# Windows environment: Windows
+# ==========================================
+
+[feature.win]
 platforms = ["win-64"]
 
 # ==========================================
@@ -52,9 +55,7 @@ platforms = ["win-64"]
 [environments]
 default = { features = ["robot"] }
 
-[environments.voice-test]
-features = ["voice"]
+[environments.win]
+features = ["win"]
 
-[pypi-dependencies]
-edge-tts = ">=7.3.1, <8"
 
