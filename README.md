@@ -48,12 +48,12 @@ pixi shell
 
 ### 2.2 在個人 Windows 筆電安裝與啟動
 
-打開 PowerShell，進入專案根目錄後執行（Windows 筆電無機器人底層驅動，需指定 `-e voice-test` 環境）：
+打開 PowerShell，進入專案根目錄後執行（Windows 筆電無機器人底層驅動，需指定 `-e win` 環境）：
 
 ```powershell
 cd <你的專案路徑>\robotics-final-project
-pixi install -e voice-test
-pixi shell -e voice-test
+pixi install -e win
+pixi shell -e win
 ```
 
 ### 2.3 補裝新套件與驗證環境
@@ -66,8 +66,8 @@ pixi add ffmpeg
 pixi add --pypi edge-tts
 
 # Windows (PowerShell) 安裝範例：
-pixi add -e voice-test ffmpeg
-pixi add -e voice-test --pypi edge-tts
+pixi add -e win ffmpeg
+pixi add -e win --pypi edge-tts
 ```
 
 安裝完成後，請執行以下指令確認核心套件與 GPU 加速狀態：
@@ -113,7 +113,7 @@ echo $OPENAI_API_KEY
 $env:OPENAI_API_KEY="sk-proj-合法API金鑰"
 
 # 驗證金鑰是否已成功寫入當前視窗
-echo $env:OPENAI_API_KEY="sk-proj-合法API金鑰"
+echo $env:OPENAI_API_KEY
 ```
 
 ---
@@ -141,7 +141,7 @@ git switch feature/voice
 git pull
 
 # 步驟 6：同步更新組員新安裝的 Pixi 套件
-pixi install                   # Windows 請加上 -e voice-test
+pixi install                   # Windows 請加上 -e win
 ```
 
 ### 4.2 每日收工上傳標準流程
@@ -225,6 +225,7 @@ git push -u origin <你的分支名稱>
 
 ### 問題 6：執行時出現 `command not found`（如 `edge-tts` 或 `ffmpeg` 找不到）
 - **原因**：忘記先執行 `pixi shell` 進入獨立環境，或當前分支尚未安裝該套件。
+- **解決方式**：確認終端機提示字元前方有 `(robotics-final-project)`，若無請先執行 `pixi shell`（Windows 請執行 `pixi shell -e win`），並執行 `pixi install`（Windows 加上 `-e win`）補齊套件。
 
 ---
 
@@ -262,3 +263,4 @@ git merge main
 
 # 步驟 5：將對齊後的狀態同步推上 GitHub
 git push
+```

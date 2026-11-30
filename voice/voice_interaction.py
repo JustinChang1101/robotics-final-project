@@ -1,7 +1,13 @@
 import json
+import platform
 import re
 import subprocess
 import time
+
+# 自動偵測目前是否為 Windows 系統
+IS_WINDOWS = platform.system() == "Windows"
+MIC_DEVICE = "1" if IS_WINDOWS else "36"  # 把1換成你自己筆電的麥克風編號，36是MIRA的麥克風編號，請用 arecord -l 查詢
+PLAY_CMD = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"] if IS_WINDOWS else ["paplay"]
 
 def detect_language(text: str) -> str:
     """檢查文字中是否包含中文字元（Unicode 範圍 4E00-9FFF），有則回傳 'zh'，否則回傳 'en'"""
@@ -35,7 +41,9 @@ def speak(text: str, lang: str = "zh"):
     ], check=True)
 
     # 3. 透過已驗證的 paplay 播放
-    subprocess.run(["paplay", wav_file], check=True) # MIRA
+    # 3. 播放 WAV（自動套用對應系統的播放器）
+    subprocess.run(PLAY_CMD + [wav_file], check=True)
+    #subprocess.run(["paplay", wav_file], check=True) # MIRA
     #subprocess.run(["ffplay", "-nodisp", "-autoexit", mp3_file], check=True) # windows
 
 def run_voice_command_loop():
@@ -47,8 +55,8 @@ def run_voice_command_loop():
         subprocess.run([
             "python", "voice_to_vla_json.py",
             "--seconds", "5",
-            "--device", "36", # MIRA
-            #"--device", "1", # your microphone ID
+            "--device", MIC_DEVICE,
+            "--language", "",
             "--output", "command.json"
         ], check=True)
 

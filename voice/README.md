@@ -9,16 +9,16 @@
 ```text
 voice/
 ├── README.md             # [本檔案] 語音模組專屬說明書
-├── voice_to_vla_json.py  # 核心解析腳本：負責錄音、轉錄、LLM 驗證並輸出 command.json
-├── voice_interaction.py  # 雙語互動主迴圈：負責語音打招呼、讀取 JSON、喇叭追問與最終確認
+├── voice_to_vla_json.py  # 核心解析腳本：負責提示音、錄音、轉錄、雙語驗證並輸出 command.json
+├── voice_interaction.py  # 雙語互動主迴圈：自動偵測作業系統、語音打招呼、喇叭追問與最終確認
 └── command.json          # 輸出給下游 VLA / ROS 2 控制器的標準指令介面
 ```
 
 運作流程說明：
-1. 啟動 `voice_interaction.py` 後，MIRA 會先透過喇叭打招呼詢問需求。
-2. 程式自動呼叫 `voice_to_vla_json.py` 進行 5 秒錄音並解析成 `command.json`。
+1. 啟動 `voice_interaction.py` 後，程式會自動偵測目前為 Windows 筆電或 Linux（MIRA）環境並套用對應的音訊參數，接著由 MIRA 透過喇叭打招呼詢問需求。
+2. 程式自動呼叫 `voice_to_vla_json.py`（啟用 `--language ""` 自動語言辨識）：喇叭先發出「叮咚」提示音後開始 5 秒錄音，時間到發出「咚叮」提示音結束收音，隨後送交 Whisper 轉錄與 LLM 解析並寫入 `command.json`。
 3. 程式讀取 `command.json` 的 `status` 欄位與 `transcript` 語言：
-   - 若為 `needs_clarification`（物品不符規定或缺少份量），MIRA 會自動切換成與使用者相同的語言，唸出 `clarification` 裡的追問句，停頓 0.5 秒避免收到自己喇叭的尾音後，重新開啟麥克風錄音。
+   - 若為 `needs_clarification`（物品不符規定或份量缺漏／超過八分滿），MIRA 會自動切換成與使用者相同的語言，唸出 `clarification` 裡的追問句，停頓 0.5 秒避免收到自己喇叭的尾音後，重新開啟麥克風錄音。
    - 若為 `extracted`（物品與份量皆合法），MIRA 會以相同語言複誦確認內容並結束互動迴圈。
 
 ---
@@ -26,19 +26,19 @@ voice/
 ## 2. 語意解析規則與 JSON 格式規範
 
 ### 2.1 嚴格雙語同步規則
-系統會自動偵測使用者語音逐字稿（`transcript`）的主要語言：
+系統會同時透過 Whisper 自動語系偵測與 LLM 語系鎖定（`language`: `"en"` 或 `"zh"`）判斷使用者主要語言，並由 Python 驗證層對應輸出同語系的追問訊息：
 - **講英文**：`item`、`amount` 與 `clarification` 皆輸出純英文，MIRA 喇叭會自動切換美式英文女聲（`en-US-AriaNeural`）回覆。
 - **講中文**：`item`、`amount` 與 `clarification` 皆輸出繁體中文，MIRA 喇叭會自動切換台灣中文女聲（`zh-TW-HsiaoChenNeural`）回覆。
 
 ### 2.2 合法物品與份量映射表
 
-1. **合法物品（`item`）**：僅接受可傾倒的固態小顆粒物品（例如紅豆、綠豆、黃豆、米粒、玉米粒、巧克力豆、巧克力球、小顆粒糖果、小顆粒棉花糖；英文如 `red beans`、`chocolate beans`、`rice grains` 等）。液體（如水）、粉末、整顆水果或大塊食物會被判定不合法並觸發追問。
-2. **合法份量（`amount` 與 `amount_ratio`）**：數值範圍為 `0.1` 至 `1.0`（間隔 `0.1`），支援以下兩種表達方式：
-   - **幾分滿 / 百分比**：例如「一分滿 / 10% full」(`0.1`)、「半滿 / 五分滿 / half full」(`0.5`)、「七分滿」(`0.7`)、「八分滿 / 80% full」(`0.8`)、「全滿 / 十分滿 / completely full」(`1.0`)。
-   - **標準三等級份量**：
-     - 小份：`small portion` / `a little` / `小份` / `少許` -> `0.3`
-     - 中份：`medium portion` / `some` / `中份` / `一半` -> `0.5`
-     - 大份：`large portion` / `a lot` / `大份` / `多一點` -> `0.8`
+1. **合法物品（`item`）**：接受直徑約 2 mm 至 3 cm、可順暢舀取或傾倒的離散固態小顆粒或小塊狀物品（例如紅豆、綠豆、黃豆、米粒、玉米粒、巧克力豆、巧克力球、小顆粒糖果、棉花糖、一般「糖 / sugar」；英文如 `red beans`、`chocolate beans`、`corn kernels` 等）。液體（如水、糖漿）、細粉末（如麵粉、糖粉）、整顆水果或大塊食物會被判定不合法並觸發追問。
+2. **合法份量（`amount` 與 `amount_ratio`）**：為避免 MIRA 移動運送過程中灑出，數值範圍限制為 **`0.1` 至 `0.8`**（間隔 `0.1`，最高八分滿 / 80% full；超過 `0.8` 如九分滿、全滿 / 90%、100% 會被拒絕並觸發追問），支援以下兩種表達方式：
+   - **幾分滿 / 百分比**：例如「一分滿 / 10% full」(`0.1`)、「半滿 / 五分滿 / half full」(`0.5`)、「七分滿 / 70% full」(`0.7`)、「八分滿 / 80% full」(`0.8`)。
+   - **標準三等級份量（白名單優先映射）**：
+     - 小份：`small portion` / `a little` / `a few` / `小份` / `少許` / `一點點` -> `0.3`
+     - 中份：`medium portion` / `some` / `half` / `中份` / `一半` / `半滿` -> `0.5`
+     - 大份（上限）：`large portion` / `a lot` / `大份` / `多一點` / `八分滿` -> `0.8`
 
 ### 2.3 JSON 輸出範例
 
@@ -73,16 +73,32 @@ voice/
 ```
 
 **情況 B：資訊缺漏或不合法（`status` 為 `"needs_clarification"`）**
+
+中文指令範例（例如說：「幫我拿九分滿的紅豆」，超過 0.8 上限）：
 ```json
 {
   "schema_version": "1.0",
   "source": "voice",
-  "transcript": "幫我拿全滿的水過來",
+  "transcript": "幫我拿九分滿的紅豆",
   "status": "needs_clarification",
-  "item": null,
-  "amount": "全滿",
-  "amount_ratio": 1.0,
-  "clarification": "請提供顆粒狀的物品，例如紅豆、綠豆、巧克力球或棉花糖。"
+  "item": "紅豆",
+  "amount": null,
+  "amount_ratio": null,
+  "clarification": "請提供合理的填充份量，為避免灑出最高只到八分滿，例如小份、半滿或八分滿（範圍為 0.1 至 0.8）。"
+}
+```
+
+英文指令範例（例如說："Please give me ninety percent of chocolate beans."）：
+```json
+{
+  "schema_version": "1.0",
+  "source": "voice",
+  "transcript": "Please give me ninety percent of chocolate beans.",
+  "status": "needs_clarification",
+  "item": "chocolate beans",
+  "amount": null,
+  "amount_ratio": null,
+  "clarification": "Please specify a valid fill level up to 80% full (to prevent spilling), such as a small portion, half full, or 80% full (range 0.1 to 0.8)."
 }
 ```
 
@@ -111,13 +127,13 @@ echo $OPENAI_API_KEY
 
 ### 3.2 在個人 Windows 筆電設定（PowerShell）
 
-Windows 筆電無機器人底層驅動，必須指定 `-e voice-test` 環境：
+Windows 筆電無機器人底層驅動，必須指定 `-e win` 環境：
 
 ```powershell
 # 1. 進入專案根目錄並啟動 Windows 專用 Pixi 環境
 cd <你的專案路徑>\robotics-final-project
-pixi install -e voice-test
-pixi shell -e voice-test
+pixi install -e win
+pixi shell -e win
 
 # 2. 設定 OpenAI API Key (僅在當前 PowerShell 視窗有效)
 $env:OPENAI_API_KEY="sk-proj-貼上你的合法API金鑰"
@@ -136,11 +152,11 @@ echo $env:OPENAI_API_KEY
 
 ```bash
 cd voice
-python voice_to_vla_json.py --list-device
+python voice_to_vla_json.py --list-devices
 ```
 
 - **MIRA (Jetson Thor)**：無線麥克風接收器的裝置編號通常為 `36`（使用時需加上 `--device 36`）。
-- **Windows 筆電**：從列表中找到內建或外接麥克風對應的數字編號，代入 `--device <your_id>`。
+- **Windows 筆電**：列表中左側帶有 `>` 符號的項目為系統預設麥克風（內建陣列麥克風通常為 `1` 號）。
 
 ### 4.2 測試喇叭發聲
 
@@ -203,29 +219,33 @@ Get-Content command.json
 
 ### 5.2 模式二：單次語音錄音轉 JSON
 
+單獨執行 `voice_to_vla_json.py` 時，建議加上 `--language ""` 讓 Whisper 自動偵測中英文：
+
 ```bash
 # Linux / MIRA (Bash，指定無線麥克風 device 36，錄音 5 秒):
-python voice_to_vla_json.py --seconds 5 --device 36 --output command.json && cat command.json
+python voice_to_vla_json.py --seconds 5 --device 36 --language "" --output command.json && cat command.json
 
-# Windows (PowerShell，將 <your_id> 替換為步驟 4.1 查到的麥克風編號):
+# Windows (PowerShell，將 <your_id> 替換為步驟 4.1 查到的麥克風編號，通常為 1):
 python voice_to_vla_json.py `
     --seconds 5 `
     --device <your_id> `
+    --language "" `
     --output command.json
 Get-Content command.json
 ```
 
 ### 5.3 模式三：完整雙語語音互動主迴圈（Demo 正式模式）
 
-啟動後 MIRA 會自動開口打招呼、錄音、判斷語言並進行語音確認或追問：
+啟動後 MIRA 會自動開口打招呼、發出提示音錄音、自動辨識中英文並進行語音確認或追問：
 
 ```bash
 python voice_interaction.py
 ```
 
-跨平台執行提醒：
-- `voice_interaction.py` 預設針對 MIRA 硬體撰寫（內部呼叫 `--device 36` 並使用 `paplay` 播放）。
-- 若組員要在個人 Windows 筆電上測試此迴圈腳本，請暫時將 `voice_interaction.py` 內的 `"36"` 改為自己筆電的麥克風 ID，並將播放指令改為 `ffplay -nodisp -autoexit`（測試完畢要推上 GitHub 前請記得改回 MIRA 的設定）。
+跨平台自動偵測說明：
+- `voice_interaction.py` 內建 `platform.system()` 自動判斷作業系統，無需手動修改播放指令即可在雙平台直接執行：
+  - **Windows 筆電**：自動使用麥克風 `MIC_DEVICE = "1"` 與 `ffplay` 播放語音（若使用外接麥克風且編號不同，僅需調整程式頂端的 `MIC_DEVICE`）。
+  - **MIRA (Linux)**：自動使用無線麥克風 `MIC_DEVICE = "36"` 與 `paplay` 播放語音。
 
 ---
 
@@ -241,7 +261,7 @@ python voice_interaction.py
 
 ### 問題 3：執行時出現 `command not found`（如 `edge-tts` 或 `ffmpeg` 找不到）
 - **原因**：忘記先執行 `pixi shell` 進入獨立環境，或當前分支尚未同步最新套件。
-- **解決方式**：確認提示字元前方有 `(robotics-final-project)`，再執行 `pixi install`（Windows 加上 `-e voice-test`）。
+- **解決方式**：確認提示字元前方有 `(robotics-final-project)`，再執行 `pixi install`（Windows 加上 `-e win`）。
 
 ### 問題 4：收工準備 `git push` 前，如何清理測試音訊檔
 - **注意事項**：測試過程中產生的 `.mp3` 與 `.wav` 暫存檔不可上傳至 GitHub。上傳前請先執行清理指令：

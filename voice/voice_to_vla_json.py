@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import sounddevice as sd
+import numpy as np
 from openai import OpenAI
 
 
@@ -30,14 +31,49 @@ TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe"
 PARSER_MODEL = "gpt-4o-mini"
 SAMPLE_RATE_HZ = 48000
 
-ITEM_CLARIFICATION = (
-    "請提供顆粒狀的物品，例如紅豆、綠豆、巧克力球或棉花糖。"
+ITEM_CLARIFICATION_ZH = (
+    "請提供固體顆粒狀的物品，例如紅豆、綠豆、玉米粒或小糖果。"
 )
-AMOUNT_CLARIFICATION = (
-    "請提供合理的填充份量，例如一分滿、半滿、八分滿或全滿"
-    "（範圍為 0.1 至 1.0）。"
+AMOUNT_CLARIFICATION_ZH = (
+    "請提供合理的填充份量，為避免灑出最高只到八分滿，例如小份、半滿或八分滿"
+    "（範圍為 0.1 至 0.8）。"
 )
 
+ITEM_CLARIFICATION_EN = (
+    "Please specify a solid granular item, such as red beans, corn kernels, "
+    "chocolate beans, or small candies."
+)
+AMOUNT_CLARIFICATION_EN = (
+    "Please specify a valid fill level up to 80% full (to prevent spilling), "
+    "such as a small portion, half full, or 80% full (range 0.1 to 0.8)."
+)
+
+def play_beep(is_start: bool = True, fs: int = 44100):
+    """產生帶自然餘韻的雙音提示聲（開始：叮咚；結束：咚叮）"""
+    freqs = (660, 880) if is_start else (880, 580)
+    durations = (0.14, 0.30)   # 第一聲短促清脆，第二聲拉長做出餘韻
+    decays = (0.06, 0.09)      # 衰減時間常數
+
+    lead_silence = np.zeros(int(fs * 0.15), dtype=np.float32)  # 前導靜音：喚醒音效晶片
+    gap_silence = np.zeros(int(fs * 0.04), dtype=np.float32)   # 音節間隔：讓兩聲分明
+    tail_silence = np.zeros(int(fs * 0.15), dtype=np.float32)  # 尾端靜音：防止串流提早截斷尾音
+
+    tones = [lead_silence]
+    for i, (f, dur, dec) in enumerate(zip(freqs, durations, decays)):
+        t = np.linspace(0, dur, int(fs * dur), endpoint=False)
+        # 快起音 + 指數衰減 + 最後 30ms 線性歸零（避免任何爆音或截斷感）
+        attack = 1.0 - np.exp(-t / 0.012)
+        decay = np.exp(-t / dec)
+        tail_fade = np.minimum(1.0, (dur - t) / 0.03)
+        envelope = attack * decay * tail_fade
+
+        tones.append((0.4 * envelope * np.sin(2 * np.pi * f * t)).astype(np.float32))
+        if i == 0:
+            tones.append(gap_silence)
+
+    tones.append(tail_silence)
+    chime = np.concatenate(tones)
+    sd.play(chime, samplerate=fs, blocking=True)
 
 def make_parser_schema() -> dict[str, Any]:
     """Strict JSON schema for item classification and fill-level extraction."""
@@ -58,6 +94,10 @@ def make_parser_schema() -> dict[str, Any]:
         "type": "object",
         "additionalProperties": False,
         "properties": {
+            "language": {
+                "type": "string",
+                "enum": ["en", "zh"],
+            },
             "status": {
                 "type": "string",
                 "enum": ["extracted", "needs_clarification"],
@@ -69,6 +109,7 @@ def make_parser_schema() -> dict[str, Any]:
             "clarification": {"type": "string"},
         },
         "required": [
+            "language",
             "status",
             "item",
             "item_is_granular",
@@ -80,137 +121,88 @@ def make_parser_schema() -> dict[str, Any]:
 
 
 SYSTEM_PROMPT = """
-You are an item-and-fill-level extraction assistant for a robot.
-
-The user may speak in Traditional Chinese or English.
-Extract the requested item and the requested container fill level.
+You are an item-and-fill-level extraction assistant for a mobile manipulator robot.
+Extract the requested item and container fill level from the user's transcript.
 Do not issue or infer any robot action.
 
 ==================================================
-0. STRICT LANGUAGE MATCHING RULE (HIGHEST PRIORITY)
+0. STRICT LANGUAGE LOCK (HIGHEST PRIORITY)
 ==================================================
 
-Detect the primary language of the user's transcript (English or Traditional Chinese).
-- If the transcript is in English:
-  `item`, `amount`, and `clarification` MUST be written in English ONLY. Do NOT translate English items into Chinese.
-- If the transcript is in Traditional Chinese:
-  `item`, `amount`, and `clarification` MUST be written in Traditional Chinese ONLY.
+1. Detect the primary language of the user's transcript: "en" (English) or "zh" (Traditional Chinese).
+2. Output `"language"` as the VERY FIRST field in the JSON response.
+3. Every text field (`item`, `amount`, `clarification`) MUST be strictly in that detected language:
+   - If `language` is "en": ALL text fields MUST be in English ONLY. Never output Chinese characters.
+   - If `language` is "zh": ALL text fields MUST be in Traditional Chinese ONLY. Never output English words (unless spoken as a proper noun).
 
 ==================================================
-1. ITEM VALIDATION
+1. ITEM VALIDATION (PHYSICAL CRITERIA, NO EXHAUSTIVE LIST NEEDED)
 ==================================================
 
-Only accept small, solid, granular items that consist of individual
-small pieces and can reasonably be poured or placed into a container
-as loose pieces.
-
-Examples of valid items:
-- English: red beans, mung beans, soybeans, rice grains, corn kernels, chocolate beans, small chocolate balls, small candies, small marshmallows
-- Traditional Chinese: 紅豆, 綠豆, 黃豆, 米粒, 玉米粒, 巧克力豆, 巧克力球, 小顆粒糖果, 小顆粒棉花糖
-
-The examples are not an exhaustive list. You may accept another item
-only if it clearly satisfies the definition above.
+Accept ANY discrete, solid, loose granular or small-piece item (roughly 2 mm to 3 cm in size) that can reasonably be scooped or poured into a cup/bowl without sticking or dusting.
+- Examples include (but are NOT limited to): beans, grains, seeds, nuts, corn kernels, small candies, chocolate beans, small marshmallows, cereal, ice cubes, small building blocks, or small beads.
+- Disambiguation rule for sugar/candy: Treat general terms like "sugar", "candy", "糖", or "糖果" as valid small granular candies/sugar pieces (`item_is_granular=true`), UNLESS the user explicitly specifies fine powder ("powdered sugar", "flour", "糖粉", "麵粉") or liquid ("syrup", "糖漿").
 
 Reject items that are:
-- Whole eggs or whole fruits
-- Chicken, meat, or large food pieces
-- Bread, biscuits, or other large solid objects
-- Liquids
-- Powders or pastes
-- Not clearly granular or not suitable for loose filling
+- Liquids or semi-liquids (water, juice, soup, syrup, paste, sauce)
+- Fine powders (flour, powdered sugar, salt powder, cocoa powder, 麵粉, 糖粉)
+- Large single objects or whole foods (whole fruits, whole eggs, bread, meat chunks, bottles)
+- Non-physical or uncountable abstract concepts
 
-Do not treat an item as granular merely because the user gives it a
-count, weight, or volume.
-
-Set item_is_granular=true and provide a concise item name (in the same language as the transcript) only when the item clearly satisfies the granular-item definition.
-Otherwise set item_is_granular=false and item=null.
+Do not treat an item as granular merely because the user gives a count or weight.
+If valid: set `item_is_granular=true` and `item` to a concise name in the transcript's language.
+If invalid or missing: set `item_is_granular=false` and `item=null`.
 
 ==================================================
-2. AMOUNT / FILL-LEVEL VALIDATION
+2. AMOUNT / FILL-LEVEL VALIDATION (MAX CAP = 0.8)
 ==================================================
 
-The amount must describe how full the container should be, or map to one of the standard portion sizes (small, medium, large).
+To prevent spilling while the robot moves, the maximum allowed fill ratio is 0.8 (80% full / 八分滿).
 
-The only valid ratios are:
-0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, and 1.0.
+The ONLY valid `amount_ratio` values are:
+0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8
 
-The ratio must be between 0.1 and 1.0 inclusive, in increments of 0.1.
+WHITELISTED PORTION EXPRESSIONS (HIGHEST PRIORITY — ALWAYS ACCEPT THESE):
+These whitelisted expressions override any rule against vague amounts and MUST map to the exact ratios below:
+- Small (0.3): "small", "small portion", "a small portion", "a little", "a few", "少許", "一點點", "小份", "三分滿" -> amount_ratio=0.3
+- Medium (0.5): "medium", "medium portion", "a medium portion", "half", "half full", "some", "半滿", "五分滿", "一半", "中份" -> amount_ratio=0.5
+- Large / Max (0.8): "large", "large portion", "a large portion", "a lot", "八分滿", "大份", "多一點" -> amount_ratio=0.8
 
-Standard portion-level mappings (MUST accept these):
-- Small portion: "small portion", "a small portion", "a little", "a few", "少許", "一點點", "小份" -> amount_ratio=0.3
-- Medium portion: "medium portion", "a medium portion", "half full", "some", "半滿", "五分滿", "一半", "中份" -> amount_ratio=0.5
-- Large portion: "large portion", "a large portion", "a lot", "八分滿", "大份", "多一點" -> amount_ratio=0.8
+EXPLICIT FILL-LEVEL MAPPINGS (0.1 to 0.8 ONLY):
+- English: "10% full" (0.1), "20% full" (0.2), "30% full" (0.3), "40% full" (0.4), "50% full" / "half full" (0.5), "60% full" (0.6), "70% full" (0.7), "80% full" (0.8).
+- Traditional Chinese: "一分滿" (0.1), "兩分滿" (0.2), "三分滿" (0.3), "四分滿" (0.4), "五分滿" / "半滿" (0.5), "六分滿" (0.6), "七分滿" (0.7), "八分滿" (0.8).
 
-Traditional Chinese fill-level examples:
-- 一分滿 -> amount="一分滿", amount_ratio=0.1
-- 兩分滿 -> amount="兩分滿", amount_ratio=0.2
-- 三分滿 -> amount="三分滿", amount_ratio=0.3
-- 四分滿 -> amount="四分滿", amount_ratio=0.4
-- 半滿 / 五分滿 -> amount="半滿" or "五分滿", amount_ratio=0.5
-- 六分滿 -> amount="六分滿", amount_ratio=0.6
-- 七分滿 -> amount="七分滿", amount_ratio=0.7
-- 八分滿 -> amount="八分滿", amount_ratio=0.8
-- 九分滿 -> amount="九分滿", amount_ratio=0.9
-- 全滿 / 十分滿 -> amount="全滿" or "十分滿", amount_ratio=1.0
+REJECT THESE AMOUNTS (set `amount=null`, `amount_ratio=null`):
+- Anything above 0.8: "0.9", "1.0", "90% full", "100% full", "full", "completely full", "九分滿", "十分滿", "全滿" (exceeds the 0.8 spill-prevention limit).
+- Ratios below 0.1 or not in increments of 0.1.
+- Exact piece counts ("five beans", "三顆"), weights ("100g"), or volumes ("two spoons").
+- Unlisted vague words ("whatever", "normal", "適量", "隨便").
 
-English fill-level examples:
-- 10% full -> amount="10% full", amount_ratio=0.1
-- 30% full -> amount="30% full", amount_ratio=0.3
-- half full -> amount="half full", amount_ratio=0.5
-- 80% full -> amount="80% full", amount_ratio=0.8
-- completely full -> amount="completely full", amount_ratio=1.0
-
-You may accept an unambiguous equivalent expression only if it maps
-exactly to one of the valid ratios above.
-
-Reject:
-- Ratios greater than 1.0 or smaller than 0.1
-- Fractions that do not map to a valid ratio, such as five thirds
-- Counts, such as five pieces or five eggs
-- Weight or volume amounts, such as 100 grams or two tablespoons
-- Completely unspecified amounts such as "適量" or "whatever"
-- Any amount that does not clearly describe container fill level or portion size
-
-Do not guess, round, or silently correct an invalid amount.
-If the amount is invalid or missing, set amount=null and amount_ratio=null.
-
-For a valid amount:
-- Preserve the user's original concise expression in `amount` (in the same language as the transcript).
-- Convert it to a JSON number in `amount_ratio`.
-- Do not put units or extra explanations in either field.
+For a valid amount: preserve the user's concise phrase in `amount` (matching `language`) and set `amount_ratio` as a float.
 
 ==================================================
-3. OUTPUT STATUS & BILINGUAL CLARIFICATION
+3. OUTPUT STATUS & LANGUAGE-MATCHED CLARIFICATION
 ==================================================
 
-Return status="extracted" only when BOTH are valid:
-- item_is_granular=true and item is a non-empty string
-- amount is a valid expression and amount_ratio is valid
+Return `status="extracted"` ONLY when BOTH `item_is_granular=true` and `amount_ratio` is valid (0.1 to 0.8).
+Otherwise return `status="needs_clarification"`, keeping whichever field is valid and setting invalid fields to `null`.
 
-Otherwise return status="needs_clarification".
+Generate `clarification` STRICTLY in the detected `language`:
 
-Keep a valid item if only the amount is invalid.
-Keep a valid amount and its ratio if only the item is invalid.
-Set invalid fields to null.
+- When `language` == "en" (English ONLY):
+  - Item invalid only: "Please specify a solid granular item, such as red beans, corn kernels, chocolate beans, or small candies."
+  - Amount invalid or > 0.8: "Please specify a valid fill level up to 80% full (to prevent spilling), such as a small portion, half full, or 80% full."
+  - Both invalid: "Please specify a solid granular item (such as red beans or chocolate beans) and a fill level up to 80% full (such as a small portion or half full)."
 
-Generate `clarification` strictly matching the user's transcript language:
-
-- If the transcript is in Traditional Chinese:
-  - Item invalid: "請提供顆粒狀的物品，例如紅豆、綠豆、巧克力豆或棉花糖。"
-  - Amount invalid: "請提供合理的份量，例如小份、半滿、八分滿或全滿（範圍為 0.1 至 1.0）。"
-  - Both invalid: "請提供顆粒狀的物品（例如紅豆或巧克力豆）以及合理的份量（例如小份、半滿或八分滿）。"
-
-- If the transcript is in English:
-  - Item invalid: "Please specify a granular item, such as red beans, mung beans, chocolate beans, or small marshmallows."
-  - Amount invalid: "Please specify a valid portion or fill level, such as a small portion, half full, 80% full, or completely full."
-  - Both invalid: "Please specify a granular item (such as chocolate beans or red beans) and a valid portion (such as a small portion or half full)."
-
-Never invent an item or amount. Never treat an invalid request as extracted.
+- When `language` == "zh" (Traditional Chinese ONLY):
+  - Item invalid only: "請提供固體顆粒狀的物品，例如紅豆、綠豆、玉米粒或小糖果。"
+  - Amount invalid or > 0.8: "請提供合理的份量，為避免灑出最高只到八分滿，例如小份、半滿或八分滿（範圍為 0.1 至 0.8）。"
+  - Both invalid: "請提供固體顆粒狀的物品（例如紅豆或小糖果）以及八分滿以內的份量（例如小份、半滿或八分滿）。"
 """
 
 
 def validate_fill_ratio(value: Any) -> float | None:
-    """Return a normalized float only for ratios 0.1..1.0 in steps of 0.1."""
+    """Return a normalized float only for ratios 0.1..0.8 in steps of 0.1."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
 
@@ -222,7 +214,7 @@ def validate_fill_ratio(value: Any) -> float | None:
     except (InvalidOperation, ValueError):
         return None
 
-    if ratio < Decimal("0.1") or ratio > Decimal("1.0"):
+    if ratio < Decimal("0.1") or ratio > Decimal("0.8"):
         return None
 
     # Allow only exact tenths, with a tiny tolerance for model float output.
@@ -244,6 +236,7 @@ def record_wav(destination: Path, seconds: float, device: str | None) -> None:
         int(device) if device and device.isdigit() else device
     )
     print(f"Recording for {seconds:g} seconds. Speak now...", file=sys.stderr)
+    play_beep(is_start=True)   # 「叮咚」：播完這聲的瞬間立刻開始收音
 
     try:
         samples = sd.rec(
@@ -254,6 +247,7 @@ def record_wav(destination: Path, seconds: float, device: str | None) -> None:
             device=selected_device,
         )
         sd.wait()
+        play_beep(is_start=False)  # 「咚叮」：5 秒一到立刻提醒使用者已錄完，接著送 Whisper 辨識
     except Exception as exc:  # device errors differ across operating systems
         raise RuntimeError(f"Microphone recording failed: {exc}") from exc
 
@@ -344,11 +338,15 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
             "clarification": "",
         }
 
+    is_en = parsed.get("language") == "en"
+    item_msg = ITEM_CLARIFICATION_EN if is_en else ITEM_CLARIFICATION_ZH
+    amount_msg = AMOUNT_CLARIFICATION_EN if is_en else AMOUNT_CLARIFICATION_ZH
+
     clarification_parts: list[str] = []
     if not valid_item:
-        clarification_parts.append(ITEM_CLARIFICATION)
+        clarification_parts.append(item_msg)
     if not valid_amount:
-        clarification_parts.append(AMOUNT_CLARIFICATION)
+        clarification_parts.append(amount_msg)
 
     return {
         "status": "needs_clarification",
