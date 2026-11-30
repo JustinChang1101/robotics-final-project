@@ -1,0 +1,10 @@
+# Example Ultralytics segmentation dataset configuration.
+# Replace paths with your own dataset locations.
+path: datasets/fill_level_dataset
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: cup
+  1: filled_region
