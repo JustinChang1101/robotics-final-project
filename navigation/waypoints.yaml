@@ -1,0 +1,11 @@
+waypoints:
+  pickup_station:
+    x: 1.45
+    y: -0.82
+    z: 0.0
+    w: 1.0
+  handover_zone:
+    x: 3.10
+    y: 0.55
+    z: 0.707
+    w: 0.707
