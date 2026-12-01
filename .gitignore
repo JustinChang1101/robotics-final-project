@@ -52,3 +52,6 @@ CATKIN_IGNORE
 # pixi environments
 .pixi/*
 !.pixi/config.toml
+
+# PyTorch model files
+*.pt
