@@ -1,0 +1,24 @@
+]633;E;for d in vla-framework vla-framework/ros_ws/src/{collect,lib/ROS-TCP-Endpoint,lib/quest2ros,teleop,mira_description};ce0e704f-9723-4502-b032-67414f826268]633;C== vla-framework
+origin	git@github.com:acl-robotgroup/vla-framework.git (fetch)
+origin	git@github.com:acl-robotgroup/vla-framework.git (push)
+dc573e2189fff6d8cd128070b6e8ad67b81cde92
+== vla-framework/ros_ws/src/collect
+origin	git@github.com:acl-robotgroup/collect.git (fetch)
+origin	git@github.com:acl-robotgroup/collect.git (push)
+601b0afe1ebc981987b43b638589cff655ba6747
+== vla-framework/ros_ws/src/lib/ROS-TCP-Endpoint
+origin	https://github.com/Unity-Technologies/ROS-TCP-Endpoint.git (fetch)
+origin	https://github.com/Unity-Technologies/ROS-TCP-Endpoint.git (push)
+54c1a64b6d5ef6ffa0a0431570bb74329b79b15b
+== vla-framework/ros_ws/src/lib/quest2ros
+origin	https://github.com/Quest2ROS/quest2ros.git (fetch)
+origin	https://github.com/Quest2ROS/quest2ros.git (push)
+6e9e8afec0e00da4da9e6650cfe69e21bb500aad
+== vla-framework/ros_ws/src/teleop
+origin	git@github.com:acl-robotgroup/teleop.git (fetch)
+origin	git@github.com:acl-robotgroup/teleop.git (push)
+dbeb5117f1ea8ca445fbf11baaf6a891543a0a44
+== vla-framework/ros_ws/src/mira_description
+origin	https://github.com/acl-robotgroup/mira-description.git (fetch)
+origin	https://github.com/acl-robotgroup/mira-description.git (push)
+5f93b0b5934d4ea798d1f4903be996044329d2c4

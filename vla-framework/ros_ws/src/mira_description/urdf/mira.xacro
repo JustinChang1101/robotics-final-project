@@ -1,0 +1,95 @@
+<?xml version="1.0"?>
+<robot name="robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <xacro:arg name="instantiate" default="true"/>
+    <xacro:arg name="namespace" default=""/>
+    <xacro:arg name="hardware_type" default="real"/>
+    <xacro:arg name="extra_xacro"
+        default="$(find mira_description)/urdf/empty.xacro"/>
+
+    <xacro:include filename="$(find mira_description)/urdf/components/frame.xacro"/>
+    <xacro:include filename="$(find mira_description)/urdf/robots/piper.xacro"/>
+    <xacro:include filename="$(find mira_description)/urdf/robots/tracer.xacro"/>
+    <xacro:include filename="$(find mira_description)/urdf/sensors/sensors.xacro"/>
+
+    <xacro:if value="${'$(arg hardware_type)' == 'real'}">
+        <xacro:property name="piper_hardware">
+            <plugin>joint_state_topic_hardware_interface/JointStateTopicSystem</plugin>
+            <param name="joint_commands_topic">piper_joint_cmd</param>
+            <param name="joint_states_topic">piper_joint_states</param>
+            <param name="sum_wrapped_joint_states">true</param>
+        </xacro:property>
+    </xacro:if>
+    <xacro:if value="${'$(arg hardware_type)' == 'gazebo'}">
+        <xacro:property name="piper_hardware">
+            <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+        </xacro:property>
+    </xacro:if>
+    <xacro:if value="${'$(arg hardware_type)' == 'mock'}">
+        <xacro:property name="piper_hardware">
+            <plugin>mock_components/GenericSystem</plugin>
+        </xacro:property>
+    </xacro:if>
+
+    <xacro:macro name="mira" params="prefix">
+        <xacro:tracer prefix="${prefix}"/>
+
+        <xacro:frame prefix="${prefix}" parent="${prefix}base_link">
+            <origin xyz="0 0 0.016" rpy="0 0 0"/>
+        </xacro:frame>
+
+        <xacro:piper prefix="${prefix}piper_">
+            <hardware>
+                <xacro:insert_block name="piper_hardware"/>
+            </hardware>
+        </xacro:piper>
+        <joint name="${prefix}piper_joint" type="fixed">
+            <origin xyz="0.28 0 0.718" rpy="0 0 0"/>
+            <parent link="${prefix}frame"/>
+            <child link="${prefix}piper_base_link"/>
+        </joint>
+
+        <xacro:lidar name="${prefix}lidar_front" parent="${prefix}frame">
+            <origin xyz="0.144 0 0.15" rpy="${radians(180)} 0 ${radians(180)}"/>
+        </xacro:lidar>
+        <xacro:lidar name="${prefix}lidar_rear" parent="${prefix}frame">
+            <origin xyz="-0.144 0 0.15" rpy="${radians(180)} 0 0"/>
+        </xacro:lidar>
+
+        <link name="${prefix}lidar_merged"/>
+        <joint name="${prefix}lidar_merged_joint" type="fixed">
+            <origin xyz="0 0 0.119" rpy="0 0 0"/>
+            <parent link="${prefix}frame"/>
+            <child link="${prefix}lidar_merged"/>
+        </joint>
+
+        <xacro:gemini335L_336L name="${prefix}camera_front" parent="${prefix}frame">
+            <origin xyz="0.161 0 0.418" rpy="0 0 0"/>
+        </xacro:gemini335L_336L>
+        <xacro:gemini335L_336L name="${prefix}camera_left" parent="${prefix}frame">
+            <origin xyz="0 0.122 0.418" rpy="0 0 ${radians(90)}"/>
+        </xacro:gemini335L_336L>
+        <xacro:gemini335L_336L name="${prefix}camera_right" parent="${prefix}frame">
+            <origin xyz="0 -0.122 0.418" rpy="0 0 ${radians(-90)}"/>
+        </xacro:gemini335L_336L>
+
+        <xacro:femto_bolt prefix="${prefix}camera_top" parent="${prefix}frame">
+            <origin xyz="${-0.16+0.016} 0 ${1.336+0.008}" rpy="0 0 0"/>
+        </xacro:femto_bolt>
+
+        <xacro:sensor_d405 name="${prefix}camera_hand" parent="${prefix}piper_gripper_base"
+            use_nominal_extrinsics="true">
+            <origin xyz="-0.045 0 0.062" rpy="0 ${radians(-60)} 0"/>
+        </xacro:sensor_d405>
+    </xacro:macro>
+
+    <xacro:if value="$(arg instantiate)">
+        <xacro:property name="ns"
+            value="${'$(arg namespace)' != '' and '$(arg namespace)'.rstrip('/') or ''}"/>
+        <xacro:property name="prefix" value="${ns != '' and ns + '/' or ''}"/>
+
+        <xacro:mira prefix="${prefix}"/>
+
+        <!-- additional definitions -->
+        <xacro:include filename="$(arg extra_xacro)"/>
+    </xacro:if>
+</robot>

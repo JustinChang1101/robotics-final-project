@@ -1,0 +1,18 @@
+[submodule "ros_ws/src/collect"]
+	path = ros_ws/src/collect
+	url = git@github.com:acl-robotgroup/collect.git
+[submodule "ros_ws/src/teleop"]
+	path = ros_ws/src/teleop
+	url = git@github.com:acl-robotgroup/teleop.git
+[submodule "ros_ws/src/mira_description"]
+	path = ros_ws/src/mira_description
+	url = git@github.com:acl-robotgroup/mira-description.git
+[submodule "ros_ws/src/lib/ROS-TCP-Endpoint"]
+	path = ros_ws/src/lib/ROS-TCP-Endpoint
+	url = https://github.com/Unity-Technologies/ROS-TCP-Endpoint.git
+[submodule "ros_ws/src/lib/quest2ros"]
+	path = ros_ws/src/lib/quest2ros
+	url = https://github.com/Quest2ROS/quest2ros.git
+[submodule "ros_ws/src/lib/greenwave_monitor"]
+	path = ros_ws/src/lib/greenwave_monitor
+	url = https://github.com/NVIDIA-ISAAC-ROS/greenwave_monitor.git

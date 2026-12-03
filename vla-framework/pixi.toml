@@ -1,0 +1,41 @@
+[workspace]
+authors = ["acl-group <cognitiverobot666@gmail.com>"]
+channels = ["conda-forge", "https://prefix.dev/robostack-jazzy"]
+name = "vla"
+platforms = [{ platform = "linux-aarch64", cuda = "13.0"}, { platform = "linux-64", cuda = "13.0"}]
+version = "0.1.0"
+
+[tasks]
+build = {cmd = "colcon build --symlink-install", cwd = "ros_ws"}
+run = {cmd = "ros2 launch teleop teleop_bringup.launch.py", cwd = "ros_ws"}
+zero = { cmd = "ros2 topic pub --once /piper_joint_cmd sensor_msgs/msg/JointState '{name: [piper_joint1, piper_joint2, piper_joint3, piper_joint4, piper_joint5, piper_joint6, piper_joint7], position: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.04]}'", cwd = "ros_ws" }
+begin = { cmd = "ros2 topic pub --once /piper_joint_cmd sensor_msgs/msg/JointState '{name: [piper_joint1, piper_joint2, piper_joint3, piper_joint4, piper_joint5, piper_joint6, piper_joint7], position: [-0.26, 2.02, -0.43, -0.02, -0.94, -0.07, 0.04]}'", cwd = "ros_ws" }
+
+[dependencies]
+setuptools = "<80"
+ros-jazzy-desktop = ">=0.11.0,<0.12"
+ros-jazzy-xacro = ">=2.1.1,<3"
+jax = ">=0.10.2,<0.11"
+pytorch-gpu = "2.11.0.*"
+cuda-version = "13.0.*"
+transforms3d = ">=0.4.2,<0.5"
+colcon-common-extensions = ">=0.3.0,<0.4"
+packaging = ">=24.2,<26"
+numpy = ">=2.0.0,<2.3.0"
+ffmpeg = ">=8.1.2,<9"
+pytest = ">=8.1.0,<9.0.0"
+fsspec = ">=2023.1.0,<=2026.2.0"
+ros-jazzy-ffmpeg-image-transport = ">=3.0.2,<4"
+ros-jazzy-image-transport-plugins = ">=4.0.7,<5"
+ros-jazzy-image-view = ">=5.0.11,<6"
+
+[pypi-dependencies]
+pyroki = { git = "https://github.com/chungmin99/pyroki.git"}
+rerun-sdk = ">=0.38.1, <0.39"
+rerun-lerobot = { git = "https://github.com/rerun-io/rerun-lerobot.git" }
+datafusion = ">=54.0.0, <55"
+lerobot = { version = ">=0.6.1,<0.7", extras = ["multi-task-dit", "training"] }
+lerobot-doctor = ">=0.2.0, <0.3"
+
+[activation]
+scripts = ["ros_ws/install/setup.sh"]

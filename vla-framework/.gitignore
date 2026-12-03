@@ -1,0 +1,15 @@
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+
+# dataset
+dataset/
+!dataset/.gitkeep
+
+# models
+policies/
+!policies/.gitkeep
+
+# vscode
+.vscode/
+

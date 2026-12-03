@@ -52,3 +52,8 @@ CATKIN_IGNORE
 # pixi environments
 .pixi/*
 !.pixi/config.toml
+
+vla-framework/.pixi/
+vla-framework/dataset/
+vla-framework/output.avi
+vla-framework/policies/
