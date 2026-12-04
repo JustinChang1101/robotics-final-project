@@ -4,7 +4,7 @@
 
 ## 目錄結構
 
-- `nav_to_goal.py`：讀取指定站點名稱並發送 `PoseStamped` 目標至 Nav2 `/navigate_to_pose` Action Server。
+- `nav_to_goal.py`：讀取指定站點名稱並發送 `PoseStamped` 目標至 Nav2 `/navigate_to_pose` Action Server；抵達後再低速直線靠近。
 - `waypoints.yaml`：存放地圖座標系（`map`）下的各站點平面位置 `(x, y)` 與四元數朝向 `(z, w)`。
 - `README.md`：本模組完整操作手冊與常見問題排除指南。
 
@@ -19,10 +19,20 @@
   - `mobile_manipulator_navigation`：啟動 Nav2 路徑規劃（`planner_server`）與區域控制（`controller_server`，採用 **Graceful Controller**，實機最高線速度 `0.5 m/s`、最高角速度 `3.0 rad/s`），不會盲目走直線，而是會依據地圖繞牆並即時閃避動態障礙物。
 - **任務控制腳本（MIRA 主機 `pixi` 環境內）**：透過 `ROS_DOMAIN_ID=1` 與容器內的 Nav2 Action Server 跨環境通訊。
 
-### 2. `waypoints.yaml` 參數定義
+### 2. 兩段式移動流程
+1. **Nav2 導航**至 `waypoints.yaml` 的站點（含路徑規劃與避障）。
+2. 第一段成功後，以 `driveOnHeading` **直線前進** `0.05 m`（速度 `0.03 m/s`，時限 `10 s`）。
+
+- 目前**所有站點**抵達後都會執行第二段，因此站點座標應設為目標物前方、車頭朝向目標物的**準備點**。
+- 調整距離與速度請改 `nav_to_goal.py` 的 `main()`；`time_allowance` 必須大於 `dist / speed`。
+- 第二段不繞路，只做直線前進與碰撞檢查。光達不一定掃得到桌面高度的障礙物，操作時須在旁監看。
+
+### 3. `waypoints.yaml` 參數定義
 機器人在 2D 平面移動，姿態由 4 個變動參數決定（其餘 `position.z`、`orientation.x`、`orientation.y` 皆固定為 `0.0`）：
 - **`x`, `y`**：機器人在 `map` 地圖座標系上的平面座標（單位：公尺）。
 - **`z`, `w`**：車頭平面旋轉角 $\theta$（Yaw）的四元數表示法，公式為 $z = \sin(\theta/2)$、$w = \cos(\theta/2)$（因三維四元數旋轉需經雙邊共軛乘法 $q v q^*$，角度會套用兩次，故定義時需取 $\theta/2$）。
+
+以下數值為**格式範例**，實際座標請依步驟 4 量測。
 
 ```yaml
 waypoints:
@@ -101,6 +111,8 @@ ros2 launch mobile_manipulator_navigation navigation.launch.py visualize:=true
 
 若需新增或調整 `waypoints.yaml` 中的站點座標：
 
+> ⚠️ RViz 的 **2D Goal Pose** 會把目標送給 Nav2，**車子可能直接開過去**。取點前請先按下急停按鈕；取完點後在 RViz 點 `Cancel`，確認 `/cmd_vel` 沒有非零指令再放開急停。
+
 1. 在 MIRA 上另開終端機進入專案環境並監聽 `/goal_pose`：
    ```bash
    cd ~/robotics-final-project
@@ -127,7 +139,7 @@ python navigation/nav_to_goal.py pickup_station
 
 ### 步驟 6：關閉導航與退出 Docker
 
-測試結束後，依序執行以下動作釋放 NVIDIA Thor 的記憶體與 GPU 資源：
+測試結束後，依序執行以下動作釋放 NVIDIA Thor 的記憶體與 GPU 資源（此為共用主機，關閉容器前先確認沒有其他人正在使用）：
 
 1. 在容器終端機 A 與 B 各按一次 **`Ctrl + C`**，等待所有 ROS 2 節點與 RViz 關閉。
 2. 在兩個容器終端機輸入 **`exit`**（或按 `Ctrl + D`），回到 `robot@thor` 提示字元。
@@ -183,7 +195,15 @@ python navigation/nav_to_goal.py pickup_station
 ### 6. 執行 `source install/setup.bash` 出現 `not found: ".../vla_interfaces/..."`
 - **原因**：工作區 `install/` 索引留有先前套件的殘留紀錄，系統印出警告後仍會正常載入其他套件，**不影響導航功能**。
 
-### 7. Git 上傳注意事項（避免誤推共用主機檔案）
+### 7. 剩餘距離顯示 `0.00` 後回報 `TaskResult.FAILED`
+- **可能原因**：定位偏移，或最後的朝向／位置沒有通過到點判定。
+- **檢查**：RViz 中光達掃描線是否貼合牆面（偏移時重做 2D Pose Estimate），並查看容器終端機 B 的 `ERROR` / `WARN` 訊息。
+
+### 8. 送出目標後立刻回報 `FAILED`
+- **可能原因**：目標點或車子目前位置落在障礙物範圍內、無法規劃路徑，或定位／TF 異常。
+- **檢查**：查看容器終端機 B 的訊息，並在 RViz 確認 global costmap。
+
+### 9. Git 上傳注意事項（避免誤推共用主機檔案）
 - MIRA 專案根目錄下留有其他組員未追蹤的 `vla-framework/` 資料夾。推送程式碼時**嚴禁使用 `git add .`**，請務必明確指定檔案路徑：
   ```bash
   git add navigation/ pixi.toml pixi.lock
