@@ -72,8 +72,22 @@ def main() -> int:
     rclpy.init()
     navigator = BasicNavigator()
     try:
-        success = navigate_to_waypoint(navigator, target)
-        return 0 if success else 1
+        # 第一段：Nav2 導航到準備點
+        if not navigate_to_waypoint(navigator, target):
+            return 1
+
+        # 第二段：低速直線靠近
+        print("[Nav2] 開始低速靠近...")
+        navigator.driveOnHeading(dist=0.40, speed=0.06, time_allowance=10)
+        while not navigator.isTaskComplete():
+            time.sleep(0.1)
+
+        result = navigator.getResult()
+        print(f"[Nav2] 靠近結果: {result}")
+        return 0 if result == TaskResult.SUCCEEDED else 1
+    except KeyboardInterrupt:
+        navigator.cancelTask()
+        return 1
     finally:
         rclpy.shutdown()
 
