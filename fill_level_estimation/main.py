@@ -27,7 +27,8 @@ def find_best(instances, class_name):
     return max(candidates, key=lambda item: item.confidence)
 
 
-def draw_overlay(frame, cup, filled, estimate, filtered_ratio, decision):
+def draw_overlay(frame, cup, filled, estimate, display_ratio, target, enough,
+                 decision):
     output = frame.copy()
 
     if cup is not None:
@@ -50,10 +51,10 @@ def draw_overlay(frame, cup, filled, estimate, filtered_ratio, decision):
             cv2.line(output, (estimate.cup_left, estimate.surface_y),
                      (estimate.cup_right, estimate.surface_y), (0, 0, 255), 2)
 
-    if filtered_ratio is None:
+    if display_ratio is None:
         level_text = "Fill: unavailable"
     else:
-        level_text = f"Fill: {filtered_ratio * 100:.1f}%"
+        level_text = f"Fill (peak): {display_ratio * 100:.1f}%"
 
     cv2.putText(output, level_text, (20, 35),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 3)
@@ -64,6 +65,12 @@ def draw_overlay(frame, cup, filled, estimate, filtered_ratio, decision):
     cv2.putText(output, status_text, (20, 70),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 3)
     cv2.putText(output, status_text, (20, 70),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 20, 20), 1)
+
+    enough_text = f"Target: {target * 100:.1f}% | Enough: {str(enough).lower()}"
+    cv2.putText(output, enough_text, (20, 105),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 3)
+    cv2.putText(output, enough_text, (20, 105),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 20, 20), 1)
     return output
 
@@ -111,6 +118,19 @@ def main():
 
     pour_cfg = cfg["pouring"]
     target = args.target if args.target is not None else pour_cfg["target_ratio"]
+    if args.target is None:
+        entered_target = input(
+            f"Target fill ratio [0.0-1.0, Enter = {target:.2f}]: "
+        ).strip()
+        if entered_target:
+            try:
+                target = float(entered_target)
+            except ValueError as exc:
+                raise ValueError("Target fill ratio must be a number from 0.0 to 1.0") from exc
+
+    if not 0.0 <= target <= 1.0:
+        raise ValueError("Target fill ratio must be between 0.0 and 1.0")
+
     controller = PouringController(
         target_ratio=target,
         lead_ratio=pour_cfg["lead_ratio"],
@@ -136,7 +156,9 @@ def main():
     writer = None
     valid_frames = 0
     frame_index = 0
-    last_valid_ratio = None
+    peak_fill_ratio = None
+    target_reached = False
+    target_reached_ratio = None
 
     try:
         with jsonl_path.open("w", encoding="utf-8") as log_file:
@@ -164,9 +186,27 @@ def main():
                         filtered_ratio = temporal_filter.update(estimate.raw_ratio)
                         if filtered_ratio is not None:
                             valid_frames += 1
-                            last_valid_ratio = filtered_ratio
+                            peak_fill_ratio = (
+                                filtered_ratio if peak_fill_ratio is None
+                                else max(peak_fill_ratio, filtered_ratio)
+                            )
 
-                if filtered_ratio is not None and valid_frames >= pour_cfg["min_valid_frames"]:
+                if (
+                    not target_reached
+                    and filtered_ratio is not None
+                    and valid_frames >= pour_cfg["min_valid_frames"]
+                    and filtered_ratio >= target
+                ):
+                    target_reached = True
+                    target_reached_ratio = filtered_ratio
+
+                if target_reached:
+                    from control.pouring_controller import PouringDecision
+                    decision = PouringDecision(
+                        "enough", True, target, target_reached_ratio,
+                        "target_reached_latched"
+                    )
+                elif filtered_ratio is not None and valid_frames >= pour_cfg["min_valid_frames"]:
                     decision = controller.update(
                         filtered_ratio, timestamp,
                         stop_latency=args.stop_latency,
@@ -179,12 +219,15 @@ def main():
                         None, "waiting_for_valid_measurements"
                     )
 
+                enough = target_reached
+
                 if estimate is None:
                     from estimation.height_estimator import HeightEstimate
                     estimate = HeightEstimate(False, None, "cup_or_contents_not_detected")
 
                 annotated = draw_overlay(
-                    frame, cup, filled, estimate, filtered_ratio, decision
+                    frame, cup, filled, estimate, peak_fill_ratio, target, enough,
+                    decision
                 )
 
                 record = {
@@ -197,7 +240,9 @@ def main():
                     ),
                     "raw_fill_ratio": estimate.raw_ratio,
                     "filtered_fill_ratio": filtered_ratio,
+                    "peak_fill_ratio": peak_fill_ratio,
                     "target_fill_ratio": target,
+                    "enough": enough,
                     "status": decision.status,
                     "stop_pouring": decision.stop_pouring,
                     "reason": decision.reason,
@@ -224,7 +269,9 @@ def main():
                         temporal_filter.reset()
                         controller.reset()
                         valid_frames = 0
-                        last_valid_ratio = None
+                        peak_fill_ratio = None
+                        target_reached = False
+                        target_reached_ratio = None
 
                 if decision.stop_pouring:
                     # This is a software recommendation only; connect it to a safe robot controller.

@@ -18,14 +18,14 @@ class HeightEstimate:
     cup_right: Optional[int] = None
 
 
-def _largest_true_interval(values: np.ndarray) -> tuple[int, int] | None:
-    """Return the start and end indices of the largest contiguous True interval."""
+def _bottommost_true_interval(values: np.ndarray) -> tuple[int, int] | None:
+    """Return the contiguous True interval closest to the cup bottom."""
     indices = np.flatnonzero(values)
     if len(indices) == 0:
         return None
     splits = np.where(np.diff(indices) > 1)[0] + 1
     groups = np.split(indices, splits)
-    group = max(groups, key=len)
+    group = max(groups, key=lambda item: item[-1])
     return int(group[0]), int(group[-1])
 
 
@@ -93,9 +93,10 @@ class HeightEstimator:
                 continue
             row_occupancy[y - top] = float((fill_row & valid_columns).sum()) / count
 
-        # The first row with enough filled pixels is the top of the filled region.
+        # Use the lowest detected filled segment.  Its lower boundary is treated as
+        # the cup bottom below, rather than as a measurement from filled_mask.
         occupied = row_occupancy >= self.row_occupancy_threshold
-        interval = _largest_true_interval(occupied)
+        interval = _bottommost_true_interval(occupied)
         if interval is None:
             return HeightEstimate(
                 True, 0.0, "no_filled_region",
@@ -109,6 +110,8 @@ class HeightEstimator:
         if surface_y < top or surface_y > bottom:
             return HeightEstimate(False, None, "surface_out_of_range")
 
+        # Always use cup_mask's bottom as the base height.  The filled-region mask
+        # supplies only the surface height because its lower edge is often noisy.
         ratio = (bottom - surface_y) / max(1, (bottom - top))
         ratio = float(np.clip(ratio, 0.0, 1.0))
 
