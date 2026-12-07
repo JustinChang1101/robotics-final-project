@@ -1,6 +1,7 @@
 # Model and inference settings
 model:
-  weights: "C:\\Users\\Andrew\\Documents\\NTU\\MS1_fall\\Robotics\\Final Project\\robotics-final-project\\fill_level_estimation\\model\\runs\\yolo11n_seg-6\\weights\\best.pt"
+  weights: "model/runs/yolo11n_seg/weights/best.pt"
+  # weights: "C:\\Users\\Andrew\\Documents\\NTU\\MS1_fall\\Robotics\\Final Project\\robotics-final-project\\fill_level_estimation\\model\\runs\\yolo11n_seg-6\\weights\\best.pt"
   device: ""                 # Empty means Ultralytics chooses automatically
   image_size: 640
   confidence: 0.35

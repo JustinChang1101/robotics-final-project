@@ -1,0 +1,1 @@
+{"timestamp": 258767.799979757, "frame_index": 1, "cup_detected": true, "filled_region_detected": false, "measurement_valid": false, "raw_fill_ratio": null, "filtered_fill_ratio": null, "peak_fill_ratio": null, "target_fill_ratio": 0.3, "enough": false, "status": "monitoring", "stop_pouring": false, "reason": "waiting_for_valid_measurements"}
