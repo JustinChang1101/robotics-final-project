@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 2
+names: ['cup', 'filled_region']
+
+roboflow:
+  workspace: s-workspace-alr12
+  project: fill-level-estimation
+  version: 3
+  license: Private
+  url: https://app.roboflow.com/s-workspace-alr12/fill-level-estimation/3

@@ -1,0 +1,56 @@
+# Model and inference settings
+model:
+  weights: "model/runs/yolo11n_seg/weights/best.pt"
+  # weights: "C:\\Users\\Andrew\\Documents\\NTU\\MS1_fall\\Robotics\\Final Project\\robotics-final-project\\fill_level_estimation\\model\\runs\\yolo11n_seg-6\\weights\\best.pt"
+  device: ""                 # Empty means Ultralytics chooses automatically
+  image_size: 640
+  confidence: 0.35
+  iou: 0.50
+  tracker: "bytetrack.yaml"
+
+# Class names must match the names in the trained YOLO segmentation model.
+classes:
+  cup: "cup"
+  filled_region: "filled_region"
+
+# Camera input: 0 for the first webcam, or a video file path.
+camera:
+  source: 0
+  width: 1280
+  height: 720
+  fps: 30
+
+# Mask processing
+estimation:
+  # Ignore pixels close to the cup side walls to reduce reflections.
+  side_margin_ratio: 0.15
+  # A scanline is considered filled when this fraction of valid pixels is masked.
+  row_occupancy_threshold: 0.35
+  # Use only the central columns to reduce sloped pile edges.
+  central_band_ratio: 0.60
+  # Reject implausible jumps between consecutive estimates.
+  max_frame_jump: 0.18
+  # EMA smoothing factor. Higher values respond faster but are noisier.
+  ema_alpha: 0.35
+  # Minimum segmentation confidence for a valid estimate.
+  min_confidence: 0.25
+
+# Pouring decision settings
+pouring:
+  target_ratio: 0.80
+  # Stop early to compensate for material that continues falling after stop command.
+  lead_ratio: 0.04
+  # Require this many consecutive valid frames above the stop threshold.
+  confirm_frames: 3
+  # Do not trigger a stop based on a single noisy frame.
+  min_valid_frames: 5
+  # The output remains latched after a stop decision.
+  latch_stop: true
+  # Time in seconds to wait after pouring stops before final measurement.
+  settle_seconds: 1.5
+
+output:
+  save_video: true
+  video_path: "outputs/annotated_output.mp4"
+  jsonl_path: "outputs/measurements.jsonl"
+  show_window: true
