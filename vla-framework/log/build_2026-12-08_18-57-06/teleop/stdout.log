@@ -1,0 +1,16 @@
+running develop
+running egg_info
+writing teleop.egg-info/PKG-INFO
+writing dependency_links to teleop.egg-info/dependency_links.txt
+writing entry points to teleop.egg-info/entry_points.txt
+writing requirements to teleop.egg-info/requires.txt
+writing top-level names to teleop.egg-info/top_level.txt
+reading manifest file 'teleop.egg-info/SOURCES.txt'
+writing manifest file 'teleop.egg-info/SOURCES.txt'
+running build_ext
+Creating /home/robot/robotics-final-project/vla-framework/install/teleop/lib/python3.12/site-packages/teleop.egg-link (link to .)
+Installing ik script to /home/robot/robotics-final-project/vla-framework/install/teleop/lib/teleop
+Installing teleop_control script to /home/robot/robotics-final-project/vla-framework/install/teleop/lib/teleop
+
+Installed /home/robot/robotics-final-project/vla-framework/build/teleop
+running symlink_data

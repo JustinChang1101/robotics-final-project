@@ -1,0 +1,27 @@
+[0.886s] Invoking command in '/home/robot/robotics-final-project/vla-framework/build/teleop': PIXI_PROMPT=(vla) PYTHONPATH=/home/robot/robotics-final-project/vla-framework/build/teleop/prefix_override:/home/robot/Documents/vla-framework/.pixi/envs/default/lib/python3.12/site-packages/colcon_core/task/python/colcon_distutils_commands:/home/robot/robotics-final-project/vla-framework/install/teleop/lib/python3.12/site-packages:${PYTHONPATH} /home/robot/Documents/vla-framework/.pixi/envs/default/bin/python3.12 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/robot/robotics-final-project/vla-framework/build/teleop/build --no-deps symlink_data
+[1.134s] running develop
+[1.280s] running egg_info
+[1.294s] creating teleop.egg-info
+[1.294s] writing teleop.egg-info/PKG-INFO
+[1.295s] writing dependency_links to teleop.egg-info/dependency_links.txt
+[1.295s] writing entry points to teleop.egg-info/entry_points.txt
+[1.295s] writing requirements to teleop.egg-info/requires.txt
+[1.295s] writing top-level names to teleop.egg-info/top_level.txt
+[1.295s] writing manifest file 'teleop.egg-info/SOURCES.txt'
+[1.323s] reading manifest file 'teleop.egg-info/SOURCES.txt'
+[1.325s] writing manifest file 'teleop.egg-info/SOURCES.txt'
+[1.340s] running build_ext
+[1.340s] Creating /home/robot/robotics-final-project/vla-framework/install/teleop/lib/python3.12/site-packages/teleop.egg-link (link to .)
+[1.340s] Installing ik script to /home/robot/robotics-final-project/vla-framework/install/teleop/lib/teleop
+[1.340s] Installing teleop_control script to /home/robot/robotics-final-project/vla-framework/install/teleop/lib/teleop
+[1.340s] 
+[1.340s] Installed /home/robot/robotics-final-project/vla-framework/build/teleop
+[1.341s] running symlink_data
+[1.341s] creating /home/robot/robotics-final-project/vla-framework/install/teleop/share/ament_index/resource_index/packages
+[1.341s] symbolically linking /home/robot/robotics-final-project/vla-framework/build/teleop/resource/teleop -> /home/robot/robotics-final-project/vla-framework/install/teleop/share/ament_index/resource_index/packages
+[1.341s] symbolically linking /home/robot/robotics-final-project/vla-framework/build/teleop/package.xml -> /home/robot/robotics-final-project/vla-framework/install/teleop/share/teleop
+[1.341s] creating /home/robot/robotics-final-project/vla-framework/install/teleop/share/teleop/launch
+[1.341s] symbolically linking /home/robot/robotics-final-project/vla-framework/build/teleop/launch/teleop_bringup.launch.py -> /home/robot/robotics-final-project/vla-framework/install/teleop/share/teleop/launch
+[1.341s] creating /home/robot/robotics-final-project/vla-framework/install/teleop/share/teleop/config
+[1.341s] symbolically linking /home/robot/robotics-final-project/vla-framework/build/teleop/config/teleop.yaml -> /home/robot/robotics-final-project/vla-framework/install/teleop/share/teleop/config
+[1.386s] Invoked command in '/home/robot/robotics-final-project/vla-framework/build/teleop' returned '0': PIXI_PROMPT=(vla) PYTHONPATH=/home/robot/robotics-final-project/vla-framework/build/teleop/prefix_override:/home/robot/Documents/vla-framework/.pixi/envs/default/lib/python3.12/site-packages/colcon_core/task/python/colcon_distutils_commands:/home/robot/robotics-final-project/vla-framework/install/teleop/lib/python3.12/site-packages:${PYTHONPATH} /home/robot/Documents/vla-framework/.pixi/envs/default/bin/python3.12 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/robot/robotics-final-project/vla-framework/build/teleop/build --no-deps symlink_data

@@ -85,6 +85,10 @@ class BasicIKNode(Node):
         self.ee_pose_pub = self.create_publisher(PoseStamped, 'ee_pose', 10)
         self.joint_pub = self.create_publisher(JointState, 'piper_joint_cmd', 10)
         self.pour_done_pub = self.create_publisher(Bool, 'pour_done', 10)
+        self.policy_running = False
+        self.prev_left_grip = False
+        self.pause_pub = self.create_publisher(Bool, '/pause_policy', 10)
+        self.create_subscription(Bool, '/pause_policy', self.pause_policy_callback, 10)
         # Create control loop timers
         self.teleop_timer = self.create_timer(0.02, self.teleop_control_loop, autostart=False)
         self.reset_timer = self.create_timer(0.02, self.reset_control_loop, autostart=True)
@@ -123,6 +127,9 @@ class BasicIKNode(Node):
         ee_wxyz_xyz = self.robot.forward_kinematics(jnp.array(self.current_joint_cfg))[self.target_link_index]
         ee_pose = Pose(xyz=ee_wxyz_xyz[4:], wxyz=ee_wxyz_xyz[:4])
         self.ee_pose_pub.publish(ee_pose.to_posestamped(stamp = self.get_clock().now().to_msg(), frame_id=self.base_link_name))
+
+        if self.policy_running:
+            return
 
         if self.simulation:
             self.target_pose = Pose(
@@ -169,15 +176,13 @@ class BasicIKNode(Node):
         """
         Control loop for resetting the robot arm joints
         """
-        if not self.reset_active:
+        if self.policy_running or not self.reset_active:
             return
 
-        max_step = 0.007
+        max_step = 0.02
 
         target = self.reset_target_cfg.copy()
         if self.zero_reset_mode and self.current_joint_cfg[1] >= 1.2:
-            target[3] = 0.0
-            target[4] = -1.0
             target[5] = 0.0
         
         diff = target - self.current_joint_cfg
@@ -196,6 +201,12 @@ class BasicIKNode(Node):
         # Publish joints to real robot
         self._publish_joint(self.current_joint_cfg)
 
+    def pause_policy_callback(self, msg):
+        self.policy_running = not msg.data
+        self.reset_active = False
+        self.zero_reset_mode = False
+        self.target_pose = None
+
     def teleop_target_callback(self, msg):
         self.target_pose = Pose.from_posestamped(msg)
         self.control_ik_target.position = self.target_pose.xyz
@@ -207,6 +218,8 @@ class BasicIKNode(Node):
             self.urdf_vis.update_cfg(self.current_joint_cfg)
             self.joint_initialized = True
             self.teleop_timer.reset()
+        if self.policy_running:
+            self.current_joint_cfg = np.array(msg.position)
 
     def joystick_inputs_callback(self, msg):
         if msg.button_upper and not self.prev_button_upper:
@@ -257,6 +270,10 @@ class BasicIKNode(Node):
                 self.zero_reset_mode = False
                 self.gripper_value = self.gripper_width
         self.prev_left_trigger = left_trigger_pressed
+        left_grip_pressed = bool(msg.press_middle > 0.5)
+        if left_grip_pressed and not self.prev_left_grip:
+            self.pause_pub.publish(Bool(data=self.policy_running))
+        self.prev_left_grip = left_grip_pressed
 
 
 def main(args=None):
