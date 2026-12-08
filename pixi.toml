@@ -35,6 +35,7 @@ pyyaml = ">=6.0"
 
 [feature.robot.dependencies]
 ros-jazzy-desktop = ">=0.11.0,<0.12"
+ros-jazzy-moveit-msgs = ">=2.6.0,<3"
 
 [feature.robot]
 platforms = ["linux-64", "linux-aarch64"]
@@ -58,4 +59,5 @@ default = { features = ["robot"] }
 [environments.win]
 features = ["win"]
 
-
+[activation.env]
+ROS_DOMAIN_ID = "1"
