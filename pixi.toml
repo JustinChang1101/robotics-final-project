@@ -1,26 +1,26 @@
+
 [workspace]
 authors = ["acl-group <cognitiverobot666@gmail.com>"]
 channels = ["conda-forge", "robostack-jazzy"]
 name = "robotics-final-project"
-platforms = ["linux-64", "linux-aarch64", "win-64"]
+platforms = ["linux-aarch64", "win-64"]
 version = "0.1.0"
 
-[tasks]
 
 # ==========================================
-# Shared dependencies: Linux / Windows
+# Shared dependencies
 # ==========================================
 
 [dependencies]
-python = "3.11.*"
 ffmpeg = ">=7.1.1,<10"
-opencv = { version = ">=4.13,<4.14", build = "*qt6*" }
+opencv = ">=4.11,<4.13"
 portaudio = ">=19.7.0,<20"
 ca-certificates = ">=2026.11.20,<2027"
 certifi = ">=2026.11.20,<2027"
 
+
 [pypi-dependencies]
-edge-tts = ">=7.3.1, <8"
+edge-tts = ">=7.3.1,<8"
 openai = ">=3.57.0,<4"
 sounddevice = ">=0.5.0,<1"
 numpy = ">=1.26,<3"
@@ -28,19 +28,21 @@ ultralytics = ">=8.3.0"
 pyyaml = ">=6.0"
 
 
-
 # ==========================================
-# Default environment: Linux / Robot
+# THOR environment (default)
+# Ubuntu 24.04 / ARM64 / Python 3.12
+# CUDA 13.0 / ROS 2 Jazzy
 # ==========================================
 
-[feature.robot]
-platforms = ["linux-64", "linux-aarch64"]
+[feature.thor]
+platforms = ["linux-aarch64"]
 
-[feature.robot.dependencies]
+[feature.thor.dependencies]
+python = "3.12.*"
 ros-jazzy-desktop = ">=0.11.0,<0.12"
 ros-jazzy-moveit-msgs = ">=2.6.0,<3"
 
-[feature.robot.pypi-dependencies]
+[feature.thor.pypi-dependencies]
 torch = {
     version = "==2.14.1",
     index = "https://download.pytorch.org/whl/cu130"
@@ -49,13 +51,22 @@ torchvision = {
     version = "==0.29.1",
     index = "https://download.pytorch.org/whl/cu130"
 }
-lap = ">=0.5.14, <0.6"
+lap = ">=0.5.14,<0.6"
 
+[feature.thor.activation.env]
+ROS_DOMAIN_ID = "1"
 
 
 # ==========================================
-# Windows environment: Windows
+# WINDOWS environment
+# Python 3.11 / RTX 3050 / CUDA 12.6
 # ==========================================
+
+[feature.win]
+platforms = ["win-64"]
+
+[feature.win.dependencies]
+python = "3.11.*"
 
 [feature.win.pypi-dependencies]
 torch = {
@@ -66,22 +77,13 @@ torchvision = {
     version = "==0.29.1",
     index = "https://download.pytorch.org/whl/cu126"
 }
-lap = ">=0.5.14, <0.6"
+lap = ">=0.5.14,<0.6"
 
-[feature.win]
-platforms = ["win-64"]
 
 # ==========================================
 # Environments
 # ==========================================
 
 [environments]
-default = { features = ["robot"] }
-
-[environments.win]
-features = ["win"]
-
-[activation.env]
-ROS_DOMAIN_ID = "1"
-PYTHONPATH = "$PIXI_PROJECT_ROOT/.pixi/envs/default/lib/python3.11/site-packages/cv2/python-3.11:$PIXI_PROJECT_ROOT/.pixi/envs/default/lib/python3.11/site-packages/cv2"
-
+default = { features = ["thor"] }
+win = { features = ["win"] }
