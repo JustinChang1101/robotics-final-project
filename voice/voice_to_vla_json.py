@@ -17,7 +17,9 @@ import math
 import os
 import sys
 import tempfile
+import time
 import wave
+from collections import deque
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,21 @@ from openai import OpenAI
 TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe"
 PARSER_MODEL = "gpt-4o-mini"
 SAMPLE_RATE_HZ = 48000
+
+DEFAULT_CHUNK_SEC = 0.05
+DEFAULT_SILENCE_SECONDS = 1.5
+DEFAULT_MIN_SPEECH_SECONDS = 0.3
+DEFAULT_PRE_SPEECH_SECONDS = 0.4
+DEFAULT_MAX_SPEECH_SECONDS = 30.0
+DEFAULT_AMBIENT_CALIBRATION_SECONDS = 0.4
+DEFAULT_MIN_AUTO_THRESHOLD = 0.015
+DEFAULT_NOISE_MULTIPLIER = 2.5
+DEFAULT_START_CONSECUTIVE_CHUNKS = 2
+DEFAULT_TAIL_KEEP_SECONDS = 0.3
+
+
+class EmptyTranscriptError(RuntimeError):
+    """Raised when transcription succeeds but returns empty text."""
 
 ITEM_CLARIFICATION_ZH = (
     "請提供固體顆粒狀的物品，例如紅豆、綠豆、玉米粒或小糖果。"
@@ -226,8 +243,189 @@ def validate_fill_ratio(value: Any) -> float | None:
     return float(nearest_integer / Decimal("10"))
 
 
+def compute_rms(samples: np.ndarray) -> float:
+    """Compute normalized RMS amplitude in [0.0, 1.0] for int16 PCM samples."""
+    if samples.size == 0:
+        return 0.0
+    normalized = samples.astype(np.float32) / 32768.0
+    return float(np.sqrt(np.mean(normalized * normalized)))
+
+
+class UtteranceVAD:
+    """Adaptive energy-based VAD that waits indefinitely and ends on silence."""
+
+    def __init__(
+        self,
+        sample_rate: int = SAMPLE_RATE_HZ,
+        chunk_sec: float = DEFAULT_CHUNK_SEC,
+        silence_seconds: float = DEFAULT_SILENCE_SECONDS,
+        min_speech_seconds: float = DEFAULT_MIN_SPEECH_SECONDS,
+        pre_speech_seconds: float = DEFAULT_PRE_SPEECH_SECONDS,
+        max_speech_seconds: float = DEFAULT_MAX_SPEECH_SECONDS,
+        vad_threshold: float = 0.0,
+        ambient_calibration_seconds: float = DEFAULT_AMBIENT_CALIBRATION_SECONDS,
+        min_auto_threshold: float = DEFAULT_MIN_AUTO_THRESHOLD,
+        noise_multiplier: float = DEFAULT_NOISE_MULTIPLIER,
+        start_consecutive_chunks: int = DEFAULT_START_CONSECUTIVE_CHUNKS,
+        tail_keep_seconds: float = DEFAULT_TAIL_KEEP_SECONDS,
+        initial_ambient_rms: float | None = None,
+    ) -> None:
+        self.sample_rate = sample_rate
+        self.chunk_sec = chunk_sec
+        self.silence_seconds = silence_seconds
+        self.min_speech_seconds = min_speech_seconds
+        self.pre_speech_seconds = pre_speech_seconds
+        self.max_speech_seconds = max_speech_seconds
+        self.vad_threshold = float(vad_threshold)
+        self.ambient_calibration_seconds = ambient_calibration_seconds
+        self.min_auto_threshold = min_auto_threshold
+        self.noise_multiplier = noise_multiplier
+        self.start_consecutive_chunks = max(1, int(start_consecutive_chunks))
+        self.tail_keep_seconds = tail_keep_seconds
+
+        self.auto_threshold = self.vad_threshold <= 0
+        pre_chunks = max(1, int(round(pre_speech_seconds / chunk_sec)))
+        self.pre_speech_buffer: deque[np.ndarray] = deque(maxlen=pre_chunks)
+        self.calibration_chunks = (
+            max(0, int(round(ambient_calibration_seconds / chunk_sec)))
+            if self.auto_threshold
+            else 0
+        )
+        self._calibration_rms: list[float] = []
+        self.recorded_chunks: list[np.ndarray] = []
+
+        self.consecutive_loud_chunks = 0
+        self.speech_sec = 0.0
+        self.silent_sec = 0.0
+        self.utterance_sec = 0.0
+        self.ambient_rms = 0.0
+
+        if self.auto_threshold and initial_ambient_rms is not None:
+            self.calibration_chunks = 0
+            self.ambient_rms = max(0.0, float(initial_ambient_rms))
+            self.state = "WAITING_FOR_SPEECH"
+            self._update_auto_thresholds()
+        elif self.auto_threshold and self.calibration_chunks > 0:
+            self.state = "CALIBRATING"
+            self.start_threshold = min_auto_threshold
+            self.stop_threshold = min_auto_threshold * 0.7
+        elif self.auto_threshold:
+            self.state = "WAITING_FOR_SPEECH"
+            self.start_threshold = min_auto_threshold
+            self.stop_threshold = min_auto_threshold * 0.7
+        else:
+            self.state = "WAITING_FOR_SPEECH"
+            self.start_threshold = self.vad_threshold
+            self.stop_threshold = self.vad_threshold * 0.7
+
+    def _update_auto_thresholds(self) -> None:
+        self.start_threshold = max(
+            self.min_auto_threshold,
+            self.ambient_rms * self.noise_multiplier,
+        )
+        self.stop_threshold = max(
+            self.ambient_rms * 1.6,
+            self.start_threshold * 0.7,
+        )
+
+    def feed(self, chunk: np.ndarray) -> bool:
+        """Feed one int16 PCM chunk; return True once a complete utterance ends."""
+        if self.state == "DONE":
+            return True
+
+        samples = np.asarray(chunk, dtype=np.int16).reshape(-1).copy()
+        rms = compute_rms(samples)
+
+        if self.state == "CALIBRATING":
+            self.pre_speech_buffer.append(samples)
+            self._calibration_rms.append(rms)
+            if len(self._calibration_rms) >= self.calibration_chunks:
+                self.ambient_rms = float(np.median(self._calibration_rms))
+                self._update_auto_thresholds()
+                self.state = "WAITING_FOR_SPEECH"
+            return False
+
+        if self.state == "WAITING_FOR_SPEECH":
+            self.pre_speech_buffer.append(samples)
+            if rms >= self.start_threshold:
+                self.consecutive_loud_chunks += 1
+                if self.consecutive_loud_chunks >= self.start_consecutive_chunks:
+                    self.state = "RECORDING_SPEECH"
+                    self.recorded_chunks = list(self.pre_speech_buffer)
+                    self.speech_sec = (
+                        self.consecutive_loud_chunks * self.chunk_sec
+                    )
+                    self.utterance_sec = self.speech_sec
+                    self.silent_sec = 0.0
+            else:
+                self.consecutive_loud_chunks = 0
+                if self.auto_threshold:
+                    self.ambient_rms = 0.98 * self.ambient_rms + 0.02 * rms
+                    self._update_auto_thresholds()
+            return False
+
+        # self.state == "RECORDING_SPEECH"
+        self.recorded_chunks.append(samples)
+        self.utterance_sec += self.chunk_sec
+
+        if rms >= self.stop_threshold:
+            self.silent_sec = 0.0
+            self.speech_sec += self.chunk_sec
+        else:
+            self.silent_sec += self.chunk_sec
+
+        if (
+            self.max_speech_seconds > 0
+            and self.utterance_sec + 1e-9 >= self.max_speech_seconds
+        ):
+            self.state = "DONE"
+            return True
+
+        if self.silent_sec + 1e-9 >= self.silence_seconds:
+            if self.speech_sec + 1e-9 < self.min_speech_seconds:
+                # Ignore brief bumps/clicks and resume continuous waiting.
+                self.state = "WAITING_FOR_SPEECH"
+                self.recorded_chunks = []
+                self.speech_sec = 0.0
+                self.silent_sec = 0.0
+                self.utterance_sec = 0.0
+                self.consecutive_loud_chunks = 0
+                self.pre_speech_buffer.append(samples)
+                return False
+
+            silent_chunks = int(round(self.silent_sec / self.chunk_sec))
+            keep_tail_chunks = max(
+                0, int(round(self.tail_keep_seconds / self.chunk_sec))
+            )
+            trim_chunks = max(0, silent_chunks - keep_tail_chunks)
+            if 0 < trim_chunks < len(self.recorded_chunks):
+                self.recorded_chunks = self.recorded_chunks[:-trim_chunks]
+
+            self.state = "DONE"
+            return True
+
+        return False
+
+    def get_audio(self) -> np.ndarray:
+        """Return captured utterance samples as a 1D int16 numpy array."""
+        if not self.recorded_chunks:
+            return np.zeros(0, dtype=np.int16)
+        return np.concatenate(self.recorded_chunks).astype(
+            np.int16, copy=False
+        )
+
+
+def _write_wav(destination: Path, samples: np.ndarray) -> None:
+    """Write 1D int16 mono PCM samples to a 48 kHz WAV file."""
+    with wave.open(str(destination), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)  # int16
+        wav_file.setframerate(SAMPLE_RATE_HZ)
+        wav_file.writeframes(samples.tobytes())
+
+
 def record_wav(destination: Path, seconds: float, device: str | None) -> None:
-    """Capture mono 16 kHz PCM from the selected/default input device."""
+    """Capture fixed-duration mono 48 kHz PCM from the input device."""
     if seconds <= 0:
         raise ValueError("--seconds must be greater than zero")
 
@@ -251,11 +449,169 @@ def record_wav(destination: Path, seconds: float, device: str | None) -> None:
     except Exception as exc:  # device errors differ across operating systems
         raise RuntimeError(f"Microphone recording failed: {exc}") from exc
 
-    with wave.open(str(destination), "wb") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)  # int16
-        wav_file.setframerate(SAMPLE_RATE_HZ)
-        wav_file.writeframes(samples.tobytes())
+    _write_wav(destination, samples)
+
+
+def calibrate_ambient_rms(
+    device: str | None,
+    duration_seconds: float = 0.3,
+) -> float:
+    """Measure median ambient RMS once before starting an interactive loop."""
+    if duration_seconds < 0:
+        raise ValueError("duration_seconds cannot be negative")
+    if duration_seconds == 0:
+        return 0.0
+
+    block_frames = max(1, int(round(SAMPLE_RATE_HZ * DEFAULT_CHUNK_SEC)))
+    chunks_to_read = max(1, int(round(duration_seconds / DEFAULT_CHUNK_SEC)))
+    selected_device: str | int | None = (
+        int(device) if device and device.isdigit() else device
+    )
+
+    rms_values: list[float] = []
+    try:
+        with sd.InputStream(
+            samplerate=SAMPLE_RATE_HZ,
+            channels=1,
+            dtype="int16",
+            blocksize=block_frames,
+            device=selected_device,
+        ) as stream:
+            for _ in range(chunks_to_read):
+                chunk, _overflowed = stream.read(block_frames)
+                rms_values.append(compute_rms(chunk[:, 0]))
+    except Exception as exc:
+        raise RuntimeError(f"Microphone calibration failed: {exc}") from exc
+
+    return float(np.median(rms_values)) if rms_values else 0.0
+
+
+def record_wav_until_silence(
+    destination: Path,
+    device: str | None,
+    silence_seconds: float = DEFAULT_SILENCE_SECONDS,
+    min_speech_seconds: float = DEFAULT_MIN_SPEECH_SECONDS,
+    pre_speech_seconds: float = DEFAULT_PRE_SPEECH_SECONDS,
+    max_speech_seconds: float = DEFAULT_MAX_SPEECH_SECONDS,
+    vad_threshold: float = 0.0,
+    ambient_calibration_seconds: float = DEFAULT_AMBIENT_CALIBRATION_SECONDS,
+    initial_ambient_rms: float | None = None,
+    play_start_chime: bool = True,
+    play_end_chime: bool = True,
+) -> dict[str, float]:
+    """Keep microphone open continuously and stop after post-speech silence."""
+    if silence_seconds <= 0:
+        raise ValueError("--silence-seconds must be greater than zero")
+    if min_speech_seconds < 0:
+        raise ValueError("--min-speech-seconds cannot be negative")
+    if pre_speech_seconds < 0:
+        raise ValueError("--pre-speech-seconds cannot be negative")
+    if max_speech_seconds < 0:
+        raise ValueError("--max-speech-seconds cannot be negative")
+    if vad_threshold < 0:
+        raise ValueError("--vad-threshold cannot be negative")
+    if ambient_calibration_seconds < 0:
+        raise ValueError("--ambient-calibration-seconds cannot be negative")
+
+    block_frames = max(1, int(round(SAMPLE_RATE_HZ * DEFAULT_CHUNK_SEC)))
+    selected_device: str | int | None = (
+        int(device) if device and device.isdigit() else device
+    )
+
+    vad = UtteranceVAD(
+        sample_rate=SAMPLE_RATE_HZ,
+        chunk_sec=DEFAULT_CHUNK_SEC,
+        silence_seconds=silence_seconds,
+        min_speech_seconds=min_speech_seconds,
+        pre_speech_seconds=pre_speech_seconds,
+        max_speech_seconds=max_speech_seconds,
+        vad_threshold=vad_threshold,
+        ambient_calibration_seconds=ambient_calibration_seconds,
+        initial_ambient_rms=initial_ambient_rms,
+    )
+
+    if play_start_chime:
+        play_beep(is_start=True)
+        time.sleep(0.15)  # 避免環境殘留的叮咚餘音影響背景音量校準
+
+    listening_announced = False
+    if vad.state == "CALIBRATING":
+        print("正在校準環境背景音量...", file=sys.stderr)
+    else:
+        print(
+            f"持續聆聽中，請開始說話...（背景底噪 RMS={vad.ambient_rms:.4f}, "
+            f"觸發門檻={vad.start_threshold:.4f}, 靜音結束={silence_seconds:g}s）",
+            file=sys.stderr,
+        )
+        listening_announced = True
+
+    try:
+        with sd.InputStream(
+            samplerate=SAMPLE_RATE_HZ,
+            channels=1,
+            dtype="int16",
+            blocksize=block_frames,
+            device=selected_device,
+        ) as stream:
+            while True:
+                prev_state = vad.state
+                chunk, _overflowed = stream.read(block_frames)
+                done = vad.feed(chunk[:, 0])
+
+                if (
+                    prev_state == "CALIBRATING"
+                    and vad.state == "WAITING_FOR_SPEECH"
+                    and not listening_announced
+                ):
+                    print(
+                        f"持續聆聽中，請開始說話...（背景底噪 RMS={vad.ambient_rms:.4f}, "
+                        f"觸發門檻={vad.start_threshold:.4f}, 靜音結束={silence_seconds:g}s）",
+                        file=sys.stderr,
+                    )
+                    listening_announced = True
+                elif (
+                    prev_state == "WAITING_FOR_SPEECH"
+                    and vad.state == "RECORDING_SPEECH"
+                ):
+                    print("偵測到語音，錄音中...", file=sys.stderr)
+                elif (
+                    prev_state == "RECORDING_SPEECH"
+                    and vad.state == "WAITING_FOR_SPEECH"
+                ):
+                    print("偵測到短暫雜音，繼續聆聽...", file=sys.stderr)
+
+                if done:
+                    break
+    except Exception as exc:  # device errors differ across operating systems
+        raise RuntimeError(f"Microphone recording failed: {exc}") from exc
+
+    audio = vad.get_audio()
+    duration_sec = audio.size / SAMPLE_RATE_HZ
+    mean_rms = compute_rms(audio)
+    peak_rms = (
+        float(np.max(np.abs(audio.astype(np.float32) / 32768.0)))
+        if audio.size > 0
+        else 0.0
+    )
+    print(
+        f"偵測到語音結束，停止錄音（總長度 {duration_sec:.2f}s, "
+        f"有效語音 {vad.speech_sec:.2f}s, 最大振幅={peak_rms:.4f}, "
+        f"觸發門檻={vad.start_threshold:.4f}）。",
+        file=sys.stderr,
+    )
+
+    if play_end_chime:
+        play_beep(is_start=False)
+
+    _write_wav(destination, audio)
+    return {
+        "duration_sec": duration_sec,
+        "speech_sec": vad.speech_sec,
+        "mean_rms": mean_rms,
+        "peak_rms": peak_rms,
+        "ambient_rms": vad.ambient_rms,
+        "start_threshold": vad.start_threshold,
+    }
 
 
 def transcribe(
@@ -278,9 +634,11 @@ def transcribe(
 
     text = response.text.strip()
     if not text:
-        raise RuntimeError(
+        print("[Whisper 接收文字]: (空白，未辨識到任何文字)", file=sys.stderr)
+        raise EmptyTranscriptError(
             "The transcription was empty; please repeat the command."
         )
+    print(f"[Whisper 接收文字]: {text}", file=sys.stderr)
     return text
 
 
@@ -389,10 +747,52 @@ def parse_args() -> argparse.Namespace:
         help="Transcribe an existing WAV/audio file instead of recording.",
     )
     parser.add_argument(
+        "--listen-mode",
+        choices=["auto", "fixed"],
+        default="auto",
+        help="Recording mode: 'auto' waits continuously and stops on silence, 'fixed' records --seconds (default: auto).",
+    )
+    parser.add_argument(
         "--seconds",
         type=float,
         default=5.0,
-        help="Microphone recording duration (default: 5).",
+        help="Microphone recording duration when --listen-mode fixed (default: 5).",
+    )
+    parser.add_argument(
+        "--silence-seconds",
+        type=float,
+        default=DEFAULT_SILENCE_SECONDS,
+        help=f"Seconds of silence after speech before stopping in auto mode (default: {DEFAULT_SILENCE_SECONDS}).",
+    )
+    parser.add_argument(
+        "--min-speech-seconds",
+        type=float,
+        default=DEFAULT_MIN_SPEECH_SECONDS,
+        help=f"Minimum speech duration in auto mode to filter short clicks (default: {DEFAULT_MIN_SPEECH_SECONDS}).",
+    )
+    parser.add_argument(
+        "--pre-speech-seconds",
+        type=float,
+        default=DEFAULT_PRE_SPEECH_SECONDS,
+        help=f"Audio kept before speech onset in auto mode (default: {DEFAULT_PRE_SPEECH_SECONDS}).",
+    )
+    parser.add_argument(
+        "--max-speech-seconds",
+        type=float,
+        default=DEFAULT_MAX_SPEECH_SECONDS,
+        help=f"Max seconds for a single utterance in auto mode, 0 to disable (default: {DEFAULT_MAX_SPEECH_SECONDS}).",
+    )
+    parser.add_argument(
+        "--vad-threshold",
+        type=float,
+        default=0.0,
+        help="Normalized RMS speech threshold in auto mode; 0 auto-calibrates ambient noise (default: 0).",
+    )
+    parser.add_argument(
+        "--ambient-calibration-seconds",
+        type=float,
+        default=DEFAULT_AMBIENT_CALIBRATION_SECONDS,
+        help=f"Seconds to sample ambient noise when --vad-threshold=0 (default: {DEFAULT_AMBIENT_CALIBRATION_SECONDS}).",
     )
     parser.add_argument(
         "--device",
@@ -461,7 +861,19 @@ def main() -> int:
                 prefix="mira_voice_"
             ) as temp_dir:
                 audio_path = Path(temp_dir) / "command.wav"
-                record_wav(audio_path, args.seconds, args.device)
+                if args.listen_mode == "fixed":
+                    record_wav(audio_path, args.seconds, args.device)
+                else:
+                    record_wav_until_silence(
+                        audio_path,
+                        args.device,
+                        silence_seconds=args.silence_seconds,
+                        min_speech_seconds=args.min_speech_seconds,
+                        pre_speech_seconds=args.pre_speech_seconds,
+                        max_speech_seconds=args.max_speech_seconds,
+                        vad_threshold=args.vad_threshold,
+                        ambient_calibration_seconds=args.ambient_calibration_seconds,
+                    )
                 transcript = transcribe(
                     client,
                     audio_path,
@@ -479,6 +891,9 @@ def main() -> int:
         print(json.dumps(command, ensure_ascii=False, indent=2))
         return 0
 
+    except KeyboardInterrupt:
+        print("Recording cancelled by user.", file=sys.stderr)
+        return 130
     except Exception as exc:
         print(f"No command JSON was issued: {exc}", file=sys.stderr)
         return 1
