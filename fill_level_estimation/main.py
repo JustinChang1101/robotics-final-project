@@ -6,15 +6,14 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 import yaml
 
 from detection.fill_detector import FillDetector
 from estimation.height_estimator import HeightEstimator
+from estimation.rgbd_height_estimator import RGBDHeightEstimator
 from estimation.temporal_filter import TemporalFilter
 from control.pouring_controller import PouringController
-
-
-CHEST_IMAGE_TOPIC = "/camera_chest/color/image_raw"
 
 
 def load_config(path: str) -> dict:
@@ -32,19 +31,25 @@ def find_best(instances, class_name):
     return max(candidates, key=lambda item: item.confidence)
 
 
-def create_chest_camera():
+def create_chest_camera(rgbd_cfg: dict):
     """
-    Create a ROS 2 subscriber for the chest camera.
+    Create ROS 2 subscribers for the chest RGB-D camera.
 
     Returns:
-        node: ROS 2 node that stores the latest BGR frame
+        node: ROS 2 node that stores the latest RGB-D frame bundle
         rclpy: imported ROS 2 Python module
     """
     try:
         import rclpy
         from rclpy.node import Node
-        from rclpy.qos import qos_profile_sensor_data
-        from sensor_msgs.msg import Image
+        from rclpy.qos import (
+            QoSDurabilityPolicy,
+            QoSProfile,
+            QoSReliabilityPolicy,
+            qos_profile_sensor_data,
+        )
+        from sensor_msgs.msg import CameraInfo, Image
+        from orbbec_camera_msgs.msg import Extrinsics
         from cv_bridge import CvBridge
     except ImportError as exc:
         raise RuntimeError(
@@ -58,31 +63,203 @@ def create_chest_camera():
             super().__init__("fill_level_estimation_chest_camera")
             self.bridge = CvBridge()
             self.latest_frame = None
-            self.received_frames = 0
+            self.latest_depth_m = None
+            self.latest_camera_matrix = None
+            self.latest_camera_distortion = None
+            self.latest_depth_matrix = None
+            self.latest_depth_distortion = None
+            self.depth_to_color_rotation = None
+            self.depth_to_color_translation_m = None
+            self.latest_color_time = None
+            self.latest_depth_time = None
+            self.frame_sequence = 0
 
-            self.subscription = self.create_subscription(
+            self.color_subscription = self.create_subscription(
                 Image,
-                CHEST_IMAGE_TOPIC,
-                self.image_callback,
+                rgbd_cfg["color_topic"],
+                self.color_callback,
                 qos_profile_sensor_data,
+            )
+            self.camera_info_subscription = self.create_subscription(
+                CameraInfo,
+                rgbd_cfg["color_camera_info_topic"],
+                self.camera_info_callback,
+                qos_profile_sensor_data,
+            )
+            self.depth_subscription = self.create_subscription(
+                Image,
+                rgbd_cfg["depth_topic"],
+                self.depth_callback,
+                qos_profile_sensor_data,
+            )
+            self.depth_info_subscription = self.create_subscription(
+                CameraInfo,
+                rgbd_cfg["depth_camera_info_topic"],
+                self.depth_camera_info_callback,
+                qos_profile_sensor_data,
+            )
+            # The Orbbec extrinsics topic is a latched (transient-local) value.
+            # Match that QoS so this node also receives the one published before
+            # it started.
+            extrinsics_qos = QoSProfile(
+                depth=1,
+                reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+            )
+            self.extrinsics_subscription = self.create_subscription(
+                Extrinsics,
+                rgbd_cfg["depth_to_color_extrinsics_topic"],
+                self.extrinsics_callback,
+                extrinsics_qos,
             )
 
             self.get_logger().info(
-                f"Subscribing to chest camera topic: {CHEST_IMAGE_TOPIC}"
+                "Subscribing to chest RGB-D topics: "
+                f"color={rgbd_cfg['color_topic']}, "
+                f"depth={rgbd_cfg['depth_topic']}"
             )
 
-        def image_callback(self, msg):
+        @staticmethod
+        def _stamp_to_seconds(msg):
+            return msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+
+        def color_callback(self, msg):
             try:
-                frame = self.bridge.imgmsg_to_cv2(
+                self.latest_frame = self.bridge.imgmsg_to_cv2(
                     msg,
                     desired_encoding="bgr8",
                 )
-                self.latest_frame = frame
-                self.received_frames += 1
+                self.latest_color_time = self._stamp_to_seconds(msg)
+                self.frame_sequence += 1
             except Exception as exc:
                 self.get_logger().error(
-                    f"Failed to convert chest camera image: {exc}"
+                    f"Failed to convert chest RGB image: {exc}"
                 )
+
+        def depth_callback(self, msg):
+            try:
+                depth = self.bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
+                if depth.dtype == np.uint16:
+                    depth = depth.astype("float32") * rgbd_cfg["uint16_depth_scale_m"]
+                else:
+                    depth = depth.astype("float32")
+                self.latest_depth_m = depth
+                self.latest_depth_time = self._stamp_to_seconds(msg)
+            except Exception as exc:
+                self.get_logger().error(
+                    f"Failed to convert chest depth image: {exc}"
+                )
+
+        def camera_info_callback(self, msg):
+            matrix = np.asarray(msg.k, dtype=np.float64).reshape(3, 3)
+            if matrix[0, 0] > 0.0 and matrix[1, 1] > 0.0:
+                self.latest_camera_matrix = matrix
+                self.latest_camera_distortion = np.asarray(msg.d, dtype=np.float64)
+
+        def depth_camera_info_callback(self, msg):
+            matrix = np.asarray(msg.k, dtype=np.float64).reshape(3, 3)
+            if matrix[0, 0] > 0.0 and matrix[1, 1] > 0.0:
+                self.latest_depth_matrix = matrix
+                self.latest_depth_distortion = np.asarray(msg.d, dtype=np.float64)
+
+        def extrinsics_callback(self, msg):
+            self.depth_to_color_rotation = np.asarray(
+                msg.rotation, dtype=np.float64
+            ).reshape(3, 3)
+            # Orbbec publishes raw OBExtrinsic translation in millimetres.
+            self.depth_to_color_translation_m = (
+                np.asarray(msg.translation, dtype=np.float64)
+                * rgbd_cfg["extrinsics_translation_scale_m"]
+            )
+
+        def project_depth_to_color(self):
+            """Register raw depth pixels in the color-camera image plane."""
+            depth = self.latest_depth_m
+            depth_matrix = self.latest_depth_matrix
+            color_matrix = self.latest_camera_matrix
+            if any(value is None for value in (
+                self.depth_to_color_rotation,
+                self.depth_to_color_translation_m,
+                depth_matrix,
+                color_matrix,
+            )):
+                return None
+
+            fy, fx = np.indices(depth.shape)
+            z = depth.reshape(-1).astype(np.float64)
+            u = fx.reshape(-1).astype(np.float64)
+            v = fy.reshape(-1).astype(np.float64)
+            valid = np.isfinite(z) & (z > 0.0)
+            if not np.any(valid):
+                return None
+
+            pixels = np.column_stack((u[valid], v[valid])).reshape(-1, 1, 2)
+            rays = cv2.undistortPoints(
+                pixels, depth_matrix, self.latest_depth_distortion
+            ).reshape(-1, 2)
+            depth_points = np.column_stack((rays[:, 0] * z[valid], rays[:, 1] * z[valid], z[valid]))
+            color_points = (
+                depth_points @ self.depth_to_color_rotation.T
+                + self.depth_to_color_translation_m
+            )
+            in_front = color_points[:, 2] > 0.0
+            if not np.any(in_front):
+                return None
+
+            projected, _ = cv2.projectPoints(
+                color_points[in_front], np.zeros(3), np.zeros(3),
+                color_matrix, self.latest_camera_distortion,
+            )
+            projected = np.rint(projected.reshape(-1, 2)).astype(np.int32)
+            z_color = color_points[in_front, 2]
+            height, width = self.latest_frame.shape[:2]
+            inside = (
+                (projected[:, 0] >= 0) & (projected[:, 0] < width)
+                & (projected[:, 1] >= 0) & (projected[:, 1] < height)
+            )
+            if not np.any(inside):
+                return None
+
+            pixel_indices = projected[inside, 1] * width + projected[inside, 0]
+            registered = np.full(height * width, np.inf, dtype=np.float32)
+            # Keep the closest point when several depth pixels land on one color pixel.
+            np.minimum.at(registered, pixel_indices, z_color[inside].astype(np.float32))
+            registered[~np.isfinite(registered)] = np.nan
+            return registered.reshape(height, width)
+
+        def latest_rgbd(self):
+            """Return the latest RGB frame plus compatible depth and intrinsics."""
+            if self.latest_frame is None:
+                return None, None, None, None, "waiting_for_color"
+            if not rgbd_cfg.get("enabled", True):
+                return self.latest_frame, None, None, None, "rgbd_disabled"
+            if self.latest_depth_m is None:
+                return self.latest_frame, None, None, None, "waiting_for_depth"
+            if self.latest_camera_matrix is None:
+                return self.latest_frame, None, None, None, "waiting_for_camera_info"
+            if abs(self.latest_color_time - self.latest_depth_time) > rgbd_cfg["sync_slop_seconds"]:
+                return self.latest_frame, None, None, None, "rgbd_timestamps_not_synced"
+            if (
+                rgbd_cfg.get("depth_is_aligned_to_color", False)
+                and self.latest_depth_m.shape == self.latest_frame.shape[:2]
+            ):
+                return (
+                    self.latest_frame,
+                    self.latest_depth_m,
+                    self.latest_camera_matrix,
+                    self.latest_camera_distortion,
+                    "depth_registered_by_driver",
+                )
+            registered_depth = self.project_depth_to_color()
+            if registered_depth is None:
+                return self.latest_frame, None, None, None, "depth_to_color_projection_unavailable"
+            return (
+                self.latest_frame,
+                registered_depth,
+                self.latest_camera_matrix,
+                self.latest_camera_distortion,
+                "depth_projected_to_color",
+            )
 
     if not rclpy.ok():
         rclpy.init()
@@ -100,6 +277,7 @@ def draw_overlay(
     target,
     enough,
     decision,
+    measurement_mode,
 ):
     output = frame.copy()
 
@@ -181,6 +359,16 @@ def draw_overlay(
         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 20, 20), 1,
     )
 
+    geometry_text = f"Measurement: {measurement_mode}"
+    cv2.putText(
+        output, geometry_text, (20, 140),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 3,
+    )
+    cv2.putText(
+        output, geometry_text, (20, 140),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.65, (20, 20, 20), 1,
+    )
+
     return output
 
 
@@ -247,6 +435,14 @@ def main():
         alpha=est_cfg["ema_alpha"],
         max_frame_jump=est_cfg["max_frame_jump"],
     )
+    rgbd_cfg = cfg["rgbd"]
+    rgbd_estimator = RGBDHeightEstimator(
+        central_band_ratio=rgbd_cfg["central_band_ratio"],
+        sample_half_height_px=rgbd_cfg["sample_half_height_px"],
+        min_depth_samples=rgbd_cfg["min_depth_samples"],
+        min_depth_m=rgbd_cfg["min_depth_m"],
+        max_depth_m=rgbd_cfg["max_depth_m"],
+    )
 
     pour_cfg = cfg["pouring"]
     target = (
@@ -289,8 +485,8 @@ def main():
     cap = None
 
     if use_chest_camera:
-        chest_node, rclpy = create_chest_camera()
-        print(f"Using ROS 2 chest camera: {CHEST_IMAGE_TOPIC}")
+        chest_node, rclpy = create_chest_camera(rgbd_cfg)
+        print(f"Using ROS 2 chest RGB-D camera: {rgbd_cfg['color_topic']}")
     else:
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
@@ -308,22 +504,28 @@ def main():
     peak_fill_ratio = None
     target_reached = False
     target_reached_ratio = None
+    last_chest_frame_sequence = -1
 
     try:
         with jsonl_path.open("w", encoding="utf-8") as log_file:
             while True:
                 if use_chest_camera:
-                    # Process incoming ROS messages and update latest_frame.
+                    # Process incoming ROS messages and use each RGB frame once.
                     rclpy.spin_once(chest_node, timeout_sec=0.01)
-                    frame = chest_node.latest_frame
-
-                    # Wait for the first camera frame.
+                    if chest_node.frame_sequence == last_chest_frame_sequence:
+                        continue
+                    last_chest_frame_sequence = chest_node.frame_sequence
+                    frame, depth_m, camera_matrix, camera_distortion, rgbd_status = chest_node.latest_rgbd()
                     if frame is None:
                         continue
                 else:
                     ok, frame = cap.read()
                     if not ok:
                         break
+                    depth_m = None
+                    camera_matrix = None
+                    camera_distortion = None
+                    rgbd_status = "not_chest_camera"
 
                 frame_index += 1
                 timestamp = time.monotonic()
@@ -334,6 +536,9 @@ def main():
 
                 estimate = None
                 filtered_ratio = None
+                raw_2d_ratio = None
+                rgbd_refinement = None
+                measurement_mode = "2D"
 
                 if cup is not None and filled is not None:
                     estimate = estimator.estimate(
@@ -344,6 +549,19 @@ def main():
                     )
 
                     if estimate.valid and estimate.raw_ratio is not None:
+                        raw_2d_ratio = estimate.raw_ratio
+                        if use_chest_camera and depth_m is not None:
+                            rgbd_refinement = rgbd_estimator.refine(
+                                cup.mask, depth_m, camera_matrix, estimate,
+                                camera_distortion,
+                            )
+                            if rgbd_refinement.valid:
+                                estimate.raw_ratio = rgbd_refinement.ratio
+                                estimate.reason = "ok_rgbd"
+                                measurement_mode = "RGB-D 3D"
+                            else:
+                                measurement_mode = "2D fallback"
+
                         filtered_ratio = temporal_filter.update(
                             estimate.raw_ratio
                         )
@@ -415,6 +633,7 @@ def main():
                     target,
                     enough,
                     decision,
+                    measurement_mode,
                 )
 
                 record = {
@@ -426,7 +645,10 @@ def main():
                     "measurement_valid": bool(
                         estimate.valid and filtered_ratio is not None
                     ),
+                    "measurement_mode": measurement_mode,
+                    "rgbd_status": rgbd_status,
                     "raw_fill_ratio": estimate.raw_ratio,
+                    "raw_2d_fill_ratio": raw_2d_ratio,
                     "filtered_fill_ratio": filtered_ratio,
                     "peak_fill_ratio": peak_fill_ratio,
                     "target_fill_ratio": target,
@@ -435,6 +657,11 @@ def main():
                     "stop_pouring": decision.stop_pouring,
                     "reason": decision.reason,
                 }
+                if rgbd_refinement is not None:
+                    record["rgbd_reason"] = rgbd_refinement.reason
+                    record["top_depth_m"] = rgbd_refinement.top_depth_m
+                    record["surface_depth_m"] = rgbd_refinement.surface_depth_m
+                    record["bottom_depth_m"] = rgbd_refinement.bottom_depth_m
 
                 log_file.write(
                     json.dumps(record, ensure_ascii=False) + "\n"
