@@ -35,6 +35,27 @@ estimation:
   # Minimum segmentation confidence for a valid estimate.
   min_confidence: 0.25
 
+# RGB-D refinement for the fixed chest camera. Set depth_is_aligned_to_color to
+# true only after confirming the driver's depth image is registered to color.
+rgbd:
+  enabled: true
+  color_topic: "/camera_chest/color/image_raw"
+  color_camera_info_topic: "/camera_chest/color/camera_info"
+  depth_topic: "/camera_chest/depth/image_raw"
+  depth_camera_info_topic: "/camera_chest/depth/camera_info"
+  depth_to_color_extrinsics_topic: "/camera_chest/depth_to_color"
+  # Orbbec uint16 depth images use millimetres by default.
+  uint16_depth_scale_m: 0.001
+  # Orbbec Extrinsics.translation is also published in millimetres.
+  extrinsics_translation_scale_m: 0.001
+  depth_is_aligned_to_color: false
+  sync_slop_seconds: 0.08
+  central_band_ratio: 0.40
+  sample_half_height_px: 3
+  min_depth_samples: 12
+  min_depth_m: 0.10
+  max_depth_m: 3.00
+
 # Pouring decision settings
 pouring:
   target_ratio: 0.80
