@@ -1,0 +1,22 @@
+running develop
+running egg_info
+creating deploy.egg-info
+writing deploy.egg-info/PKG-INFO
+writing dependency_links to deploy.egg-info/dependency_links.txt
+writing entry points to deploy.egg-info/entry_points.txt
+writing requirements to deploy.egg-info/requires.txt
+writing top-level names to deploy.egg-info/top_level.txt
+writing manifest file 'deploy.egg-info/SOURCES.txt'
+reading manifest file 'deploy.egg-info/SOURCES.txt'
+writing manifest file 'deploy.egg-info/SOURCES.txt'
+running build_ext
+Creating /home/robot/robotics-final-project/vla-framework/install/deploy/lib/python3.12/site-packages/deploy.egg-link (link to .)
+Installing deploy script to /home/robot/robotics-final-project/vla-framework/install/deploy/lib/deploy
+
+Installed /home/robot/robotics-final-project/vla-framework/build/deploy
+running symlink_data
+creating /home/robot/robotics-final-project/vla-framework/install/deploy/share/ament_index/resource_index/packages
+symbolically linking /home/robot/robotics-final-project/vla-framework/build/deploy/resource/deploy -> /home/robot/robotics-final-project/vla-framework/install/deploy/share/ament_index/resource_index/packages
+symbolically linking /home/robot/robotics-final-project/vla-framework/build/deploy/package.xml -> /home/robot/robotics-final-project/vla-framework/install/deploy/share/deploy
+creating /home/robot/robotics-final-project/vla-framework/install/deploy/share/deploy/launch
+symbolically linking /home/robot/robotics-final-project/vla-framework/build/deploy/launch/deploy.launch.py -> /home/robot/robotics-final-project/vla-framework/install/deploy/share/deploy/launch

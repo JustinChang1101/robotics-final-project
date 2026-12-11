@@ -6,6 +6,10 @@ from rclpy.action import ActionClient
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint
 from sensor_msgs.msg import JointState
+import copy
+from geometry_msgs.msg import PoseStamped
+from moveit_msgs.srv import GetCartesianPath
+from tf2_ros import Buffer, TransformListener
 
 # 依據 mobile_manipulator.srdf 定義的規劃群組與關節名稱
 ARM_GROUP = "arm"
@@ -19,8 +23,11 @@ ARM_JOINTS = [
 ]
 GRIPPER_JOINT = "piper_joint7"
 
-# 初始安全位置 (起始位置)
+# 初始安全位置 (手臂收回、夾爪閉合)
 INITIAL_JOINTS = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+# 下一個VLA的起始位置
+FINAL_JOINTS = [-0.26, 2.02, -0.43, -0.02, -0.94, -0.07]
 
 # 桌上固定放置點 (右半邊桌面的某個點)
 PLACE_JOINTS = [
@@ -31,6 +38,10 @@ PLACE_JOINTS = [
     -1.1203409,
     0.0,
 ]
+
+PARTIAL_OPEN_DELTA = 0.008  # 微開增量
+FULL_OPEN_WIDTH = 0.035
+RETREAT_DISTANCE_X = -0.08  # 沿 base_footprint 的 -X 方向水平往後撤退一點點
 
 # 第六軸回正目標角度（弧度）與夾爪張開角度，數值為馬達轉動的弧度
 UPRIGHT_JOINT6 = 0.0
@@ -58,6 +69,12 @@ class MoveItTopicExecutor(Node):
         self.latest_joints = {}
         self._state_sub = self.create_subscription(
             JointState, "/piper_joint_states", self._joint_state_cb, 10
+        )
+
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.cartesian_client = self.create_client(
+            GetCartesianPath, '/compute_cartesian_path'
         )
 
     def _joint_state_cb(self, msg: JointState):
@@ -163,6 +180,72 @@ class MoveItTopicExecutor(Node):
             self._publish_piper_cmd(current_arm, interp_gripper)
             time.sleep(dt)
 
+    def retreat_backward(self, distance_x: float, hold_gripper_width: float) -> bool:
+        """沿 base_footprint 水平往後直線撤退指定距離，同時維持指定夾爪寬度"""
+        if not self.cartesian_client.wait_for_service(timeout_sec=2.0):
+            self.get_logger().warn('/compute_cartesian_path 服務未就緒，略過直線後撤')
+            return False
+
+        try:
+            # 取得目前末端連桿（piper_link6）在 base_footprint 下的空間座標
+            trans = self.tf_buffer.lookup_transform(
+                'base_footprint', 'piper_link6', rclpy.time.Time(),
+                timeout=rclpy.duration.Duration(seconds=1.0)
+            )
+        except Exception as e:
+            self.get_logger().warn(f'查詢末端座標失敗，略過直線後撤: {e}')
+            return False
+
+        start_pose = PoseStamped()
+        start_pose.header.frame_id = 'base_footprint'
+        start_pose.pose.position.x = trans.transform.translation.x
+        start_pose.pose.position.y = trans.transform.translation.y
+        start_pose.pose.position.z = trans.transform.translation.z
+        start_pose.pose.orientation = trans.transform.rotation
+
+        # 設定目標點：高度 Z 與姿態完全不變，僅在 X 軸往後退
+        target_pose = copy.deepcopy(start_pose.pose)
+        target_pose.position.x += distance_x
+
+        req = GetCartesianPath.Request()
+        req.header.frame_id = 'base_footprint'
+        req.group_name = 'arm'
+        req.link_name = 'piper_link6'
+        req.waypoints = [target_pose]
+        req.max_step = 0.01          # 每 1 cm 插值一個路徑點
+        req.jump_threshold = 0.0
+        req.avoid_collisions = True
+
+        future = self.cartesian_client.call_async(req)
+        rclpy.spin_until_future_complete(self, future)
+        res = future.result()
+
+        if res is None or res.fraction < 0.8:
+            self.get_logger().warn(f'直線後撤規劃完整度不足 ({getattr(res, "fraction", 0):.2f})')
+            return False
+
+        # 呼叫你原本用來播放 JointTrajectory 的函式，並保持微開寬度
+        self.execute_trajectory(res.solution.joint_trajectory, gripper_width=hold_gripper_width)
+        return True
+
+    def release_and_finish(self, grabbed_gripper_width: float):
+        """放下杯子後的三段式安全撤離流程"""
+        # 步驟 1：微開夾爪（解除夾持力但保留側向防倒護欄）
+        partial_width = min(grabbed_gripper_width + PARTIAL_OPEN_DELTA, FULL_OPEN_WIDTH)
+        self.get_logger().info(f'1. 微開夾爪至 {partial_width:.4f} m，讓杯子平穩落桌...')
+        self.send_gripper_only(partial_width)
+        time.sleep(0.3)
+
+        # 步驟 2：維持微開狀態，水平往後撤離杯身 8 cm
+        self.get_logger().info('2. 水平往後撤退 8 cm 脫離杯身範圍...')
+        self.retreat_backward(RETREAT_DISTANCE_X, hold_gripper_width=partial_width)
+
+        # 步驟 3：完全張開夾爪，並移動到下一個 VLA 任務的起始姿勢 FINAL_JOINTS
+        self.get_logger().info('3. 全開夾爪並前往 FINAL_JOINTS...')
+        self.send_gripper_only(FULL_OPEN_WIDTH)
+        time.sleep(0.2)
+        self.plan_and_execute_joints(FINAL_JOINTS, gripper_width=FULL_OPEN_WIDTH)
+
 
 def main():
     # 1. 收到視覺停止訊號後，先停掉 VLA 讓手臂停在當前位置
@@ -190,11 +273,22 @@ def main():
         if not executor.plan_and_execute_arm(PLACE_JOINTS, gripper_hold_pos=hold_gripper, speed_scale=0.2):
             return
 
-        # 5. 第三步：平滑張開夾爪放下杯子
-        executor.move_gripper_smoothly(GRIPPER_OPEN, duration=0.6)
+        # 5. 第三步：先微開夾爪（解除夾持力，同時保留兩側護欄防倒）
+        partial_gripper = min(hold_gripper + PARTIAL_OPEN_OFFSET, GRIPPER_OPEN)
+        executor.get_logger().info(
+            f"微開夾爪釋放杯子: {hold_gripper:.4f} -> {partial_gripper:.4f}"
+        )
+        executor.move_gripper_smoothly(partial_gripper, duration=0.4)
 
-        # 6. 第四步：夾爪保持張開，手臂回到初始位置 (INITIAL_JOINTS)
-        executor.plan_and_execute_arm(INITIAL_JOINTS, gripper_hold_pos=GRIPPER_OPEN, speed_scale=0.2)
+        # 6. 第四步：維持微開寬度，水平往後撤退 8 cm 脫離杯身範圍
+        if not executor.plan_and_execute_retreat(dx=-0.08, gripper_hold_pos=partial_gripper, speed_scale=0.2):
+            return
+
+        # 7. 第五步：完全脫離杯身後，再將夾爪全開
+        executor.move_gripper_smoothly(GRIPPER_OPEN, duration=0.4)
+
+        # 8. 第六步：夾爪保持全開，安全抬升並回到下一個 VLA 的起始姿勢 (FINAL_JOINTS)
+        executor.plan_and_execute_arm(FINAL_JOINTS, gripper_hold_pos=GRIPPER_OPEN, speed_scale=0.2)
 
     finally:
         executor.destroy_node()

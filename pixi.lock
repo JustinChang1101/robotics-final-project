@@ -497,6 +497,7 @@ environments:
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-fastrtps-2.14.5-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-fastrtps-cmake-module-3.6.3-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-foonathan-memory-vendor-1.3.1-np2py312h61f2ce4_16.conda
+      - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-geographic-msgs-1.0.6-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-geometry-msgs-5.3.6-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-geometry2-0.36.19-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-gmock-vendor-1.14.9000-np2py312h61f2ce4_16.conda
@@ -535,6 +536,8 @@ environments:
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-message-filters-4.11.10-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-moveit-msgs-2.6.0-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-nav-msgs-5.3.6-np2py312h61f2ce4_16.conda
+      - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-nav2-msgs-1.3.11-np2py312h61f2ce4_16.conda
+      - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-nav2-simple-commander-1.3.11-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-object-recognition-msgs-2.0.0-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-octomap-msgs-2.0.1-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-orocos-kdl-vendor-0.5.1-np2py312h61f2ce4_16.conda
@@ -10875,6 +10878,25 @@ packages:
   license: Apache-2.0 OR Zlib
   size: 19468
   timestamp: 1771182595997
+- conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-geographic-msgs-1.0.6-np2py312h61f2ce4_16.conda
+  sha256: daa1877543b166776cb8911b7c9762dc1dbafa66480df53c0b70a760cc64b0bf
+  md5: 4e1bd407c0ae79f65cab324dcb5d80b7
+  depends:
+  - python
+  - ros-jazzy-geometry-msgs
+  - ros-jazzy-ros-workspace
+  - ros-jazzy-rosidl-default-runtime
+  - ros-jazzy-std-msgs
+  - ros-jazzy-unique-identifier-msgs
+  - ros2-distro-mutex 0.14.* jazzy_*
+  - libstdcxx >=14
+  - libgcc >=14
+  - numpy >=1.23,<3
+  - python_abi 3.12.* *_cp312
+  - ros2-distro-mutex >=0.14.0,<0.15.0a0
+  license: BSD-3-Clause
+  size: 464518
+  timestamp: 1771184820513
 - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-geometry-msgs-5.3.6-np2py312h61f2ce4_16.conda
   sha256: ef0bc9135eae4ecd531538408608e452a8a142f150bd961a8cc1d004a511625f
   md5: 28ded6b784c8f0645488485be776d750
@@ -11633,6 +11655,49 @@ packages:
   license: Apache-2.0
   size: 325214
   timestamp: 1771184752071
+- conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-nav2-msgs-1.3.11-np2py312h61f2ce4_16.conda
+  sha256: c169b723c512da577673a7ac939e55ee56fdfc2e6f1c8b575e703a95e8049894
+  md5: 44b5a663350955dd6e1961b9c4c946ec
+  depends:
+  - python
+  - ros-jazzy-action-msgs
+  - ros-jazzy-builtin-interfaces
+  - ros-jazzy-geographic-msgs
+  - ros-jazzy-geometry-msgs
+  - ros-jazzy-nav-msgs
+  - ros-jazzy-rclcpp
+  - ros-jazzy-ros-workspace
+  - ros-jazzy-rosidl-default-generators
+  - ros-jazzy-std-msgs
+  - ros2-distro-mutex 0.14.* jazzy_*
+  - libstdcxx >=14
+  - libgcc >=14
+  - python_abi 3.12.* *_cp312
+  - numpy >=1.23,<3
+  - ros2-distro-mutex >=0.14.0,<0.15.0a0
+  license: Apache-2.0
+  size: 2491856
+  timestamp: 1771210736548
+- conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-nav2-simple-commander-1.3.11-np2py312h61f2ce4_16.conda
+  sha256: 701b8a9bf7dd4935a83b02145f08cc0a5771138409ad92739721ad0b1b7ab5b8
+  md5: 512b9a94f287e3965b0164378133b430
+  depends:
+  - python
+  - ros-jazzy-action-msgs
+  - ros-jazzy-geometry-msgs
+  - ros-jazzy-lifecycle-msgs
+  - ros-jazzy-nav2-msgs
+  - ros-jazzy-rclpy
+  - ros-jazzy-ros-workspace
+  - ros2-distro-mutex 0.14.* jazzy_*
+  - libstdcxx >=14
+  - libgcc >=14
+  - numpy >=1.23,<3
+  - ros2-distro-mutex >=0.14.0,<0.15.0a0
+  - python_abi 3.12.* *_cp312
+  license: Apache-2.0
+  size: 64090
+  timestamp: 1771211024833
 - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-object-recognition-msgs-2.0.0-np2py312h61f2ce4_16.conda
   sha256: 82ab25d271f4251ba6c2906a2182090a88c3bd31e73c866fe53c97ac395fe4e7
   md5: d20710088ffdd4498e861f5a6225789a
