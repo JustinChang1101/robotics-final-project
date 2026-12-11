@@ -15,10 +15,10 @@ voice/
 ```
 
 運作流程說明：
-1. 啟動 `voice_interaction.py` 後，程式會自動偵測目前為 Windows 筆電或 Linux（MIRA）環境並套用對應的音訊參數，接著由 MIRA 透過喇叭打招呼詢問需求。
-2. 程式自動呼叫 `voice_to_vla_json.py`（啟用 `--language ""` 自動語言辨識）：喇叭先發出「叮咚」提示音後開始 5 秒錄音，時間到發出「咚叮」提示音結束收音，隨後送交 Whisper 轉錄與 LLM 解析並寫入 `command.json`。
-3. 程式讀取 `command.json` 的 `status` 欄位與 `transcript` 語言：
-   - 若為 `needs_clarification`（物品不符規定或份量缺漏／超過八分滿），MIRA 會自動切換成與使用者相同的語言，唸出 `clarification` 裡的追問句，停頓 0.5 秒避免收到自己喇叭的尾音後，重新開啟麥克風錄音。
+1. 啟動 `voice_interaction.py` 後，程式會自動偵測目前為 Windows 筆電或 Linux（MIRA）環境並套用對應的音訊參數，先預先量測一次環境背景音後，再由 MIRA 透過喇叭打招呼詢問需求。
+2. MIRA 講完話停頓 `0.3` 秒避免收到喇叭尾音後，即在同一程式行程內直接開啟麥克風持續收音（無子行程啟動與開場提示音延遲），等到偵測到使用者開始講話並於講完話靜音一段時間（預設 `1.5` 秒）後自動停止錄音、發出「咚叮」提示音，隨後送交 Whisper 轉錄與 LLM 解析並寫入 `command.json`。每一輪都會直接在終端機印出 `[Whisper 接收文字]` 與 `[解析結果]` 方便除錯觀察。
+3. 程式讀取解析結果的 `status` 欄位與 `transcript` 語言：
+   - 若為 `needs_clarification`（物品不符規定或份量缺漏／超過八分滿），MIRA 會自動切換成與使用者相同的語言，唸出 `clarification` 裡的追問句，停頓 `0.3` 秒避免收到自己喇叭的尾音後，重新開啟麥克風持續聆聽。
    - 若為 `extracted`（物品與份量皆合法），MIRA 會以相同語言複誦確認內容並結束互動迴圈。
 
 ---
@@ -219,33 +219,41 @@ Get-Content command.json
 
 ### 5.2 模式二：單次語音錄音轉 JSON
 
-單獨執行 `voice_to_vla_json.py` 時，建議加上 `--language ""` 讓 Whisper 自動偵測中英文：
+單獨執行 `voice_to_vla_json.py` 時，預設為持續開麥＋講完話自動靜音結束（`--listen-mode auto`），建議加上 `--language ""` 讓 Whisper 自動偵測中英文：
 
 ```bash
-# Linux / MIRA (Bash，指定無線麥克風 device 36，錄音 5 秒):
-python voice_to_vla_json.py --seconds 5 --device 36 --language "" --output command.json && cat command.json
+# Linux / MIRA (Bash，指定無線麥克風 device 36，持續聆聽直到講完靜音 1.5 秒自動結束):
+python voice_to_vla_json.py --device 36 --language "" --output command.json && cat command.json
 
 # Windows (PowerShell，將 <your_id> 替換為步驟 4.1 查到的麥克風編號，通常為 1):
 python voice_to_vla_json.py `
-    --seconds 5 `
     --device <your_id> `
     --language "" `
     --output command.json
 Get-Content command.json
 ```
 
+常用自動收音調整參數（可在 `voice_to_vla_json.py` CLI 參數或 `voice_interaction.py` 頂端常數調整）：
+- `--silence-seconds`（預設 `1.5`）：講完話後持續靜音幾秒才結束偵測。
+- `--vad-threshold`（預設 `0`）：語音觸發門檻；`0` 代表開麥後自動量測環境背景底噪並動態計算門檻，若現場雜音較大或收音較小聲，可手動指定例如 `0.02` 或 `0.01`。
+- `--min-speech-seconds`（預設 `0.3`）：最短有效語音秒數，小於此時間的短暫敲擊聲會被忽略並繼續等待。
+- `--max-speech-seconds`（預設 `30`）：單次最長錄音上限，`0` 代表不設上限。
+- 若需切回舊版固定秒數錄音，可加上 `--listen-mode fixed --seconds 5`。
+
 ### 5.3 模式三：完整雙語語音互動主迴圈（Demo 正式模式）
 
-啟動後 MIRA 會自動開口打招呼、發出提示音錄音、自動辨識中英文並進行語音確認或追問：
+啟動後 MIRA 會自動開口打招呼、講完話後持續開麥聆聽並於人講完話靜音後自動結束、自動辨識中英文並進行語音確認或追問：
 
 ```bash
 python voice_interaction.py
 ```
 
-跨平台自動偵測說明：
+跨平台自動偵測與參數調整說明：
 - `voice_interaction.py` 內建 `platform.system()` 自動判斷作業系統，無需手動修改播放指令即可在雙平台直接執行：
   - **Windows 筆電**：自動使用麥克風 `MIC_DEVICE = "1"` 與 `ffplay` 播放語音（若使用外接麥克風且編號不同，僅需調整程式頂端的 `MIC_DEVICE`）。
   - **MIRA (Linux)**：自動使用無線麥克風 `MIC_DEVICE = "36"` 與 `paplay` 播放語音。
+- 若現場需要調整靈敏度、講完話後開麥延遲或靜音等待秒數，可直接修改 `voice_interaction.py` 頂端的 `SILENCE_SECONDS`、`VAD_THRESHOLD`、`MIN_SPEECH_SECONDS`、`POST_SPEAK_DELAY_SEC`、`PLAY_START_CHIME` 或 `LISTEN_MODE`。
+- 執行過程中會在終端機直接印出錄音音量統計（`最大振幅`、`觸發門檻`）、`[Whisper 接收文字]` 與 `[解析結果]`，方便確認模型實際聽到的句子。
 
 ---
 
