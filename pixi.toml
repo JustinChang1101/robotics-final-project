@@ -41,6 +41,7 @@ platforms = ["linux-aarch64"]
 python = "3.12.*"
 ros-jazzy-desktop = ">=0.11.0,<0.12"
 ros-jazzy-moveit-msgs = ">=2.6.0,<3"
+ros-jazzy-nav2-simple-commander = ">=1.3.4,<2"
 
 [feature.thor.pypi-dependencies]
 torch = {
@@ -87,3 +88,4 @@ lap = ">=0.5.14,<0.6"
 [environments]
 default = { features = ["thor"] }
 win = { features = ["win"] }
+
