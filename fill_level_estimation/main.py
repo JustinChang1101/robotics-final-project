@@ -11,9 +11,17 @@ import yaml
 
 from detection.fill_detector import FillDetector
 from estimation.height_estimator import HeightEstimator
-from estimation.rgbd_height_estimator import RGBDHeightEstimator
 from estimation.temporal_filter import TemporalFilter
 from control.pouring_controller import PouringController
+
+
+# Empirical correction in fill-ratio units: 0.15 means 15 percentage points.
+FILL_OFFSET = 0.10
+
+
+def apply_fill_offset(ratio: float) -> float:
+    """Correct an accepted measurement without producing a negative ratio."""
+    return max(0.0, ratio - FILL_OFFSET)
 
 
 def load_config(path: str) -> dict:
@@ -31,7 +39,7 @@ def find_best(instances, class_name):
     return max(candidates, key=lambda item: item.confidence)
 
 
-def create_chest_camera(rgbd_cfg: dict):
+def create_chest_camera(rgbd_cfg: dict, use_rgbd: bool = False):
     """
     Create ROS 2 subscribers for the chest RGB-D camera.
 
@@ -42,15 +50,13 @@ def create_chest_camera(rgbd_cfg: dict):
     try:
         import rclpy
         from rclpy.node import Node
-        from rclpy.qos import (
-            QoSDurabilityPolicy,
-            QoSProfile,
-            QoSReliabilityPolicy,
-            qos_profile_sensor_data,
-        )
+        from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import CameraInfo, Image
-        from orbbec_camera_msgs.msg import Extrinsics
+        from std_msgs.msg import Bool
         from cv_bridge import CvBridge
+        if use_rgbd:
+            from rclpy.time import Time
+            import tf2_ros
     except ImportError as exc:
         raise RuntimeError(
             "Could not import ROS 2 image dependencies. "
@@ -68,56 +74,77 @@ def create_chest_camera(rgbd_cfg: dict):
             self.latest_camera_distortion = None
             self.latest_depth_matrix = None
             self.latest_depth_distortion = None
-            self.depth_to_color_rotation = None
-            self.depth_to_color_translation_m = None
+            self.color_frame_id = None
+            self.depth_frame_id = None
             self.latest_color_time = None
             self.latest_depth_time = None
             self.frame_sequence = 0
+            self.last_projection_status = "depth_to_color_projection_unavailable"
+            if use_rgbd:
+                self.tf_buffer = tf2_ros.Buffer()
+                self.tf_listener = tf2_ros.TransformListener(
+                    self.tf_buffer, self, spin_thread=False
+                )
+            rotation_values = rgbd_cfg.get("manual_depth_to_color_rotation") if use_rgbd else None
+            translation_values = rgbd_cfg.get("manual_depth_to_color_translation_mm") if use_rgbd else None
+            if rotation_values is None and translation_values is None:
+                self.manual_depth_to_color_rotation = None
+                self.manual_depth_to_color_translation_m = None
+            elif (
+                rotation_values is not None
+                and translation_values is not None
+                and len(rotation_values) == 9
+                and len(translation_values) == 3
+            ):
+                self.manual_depth_to_color_rotation = np.asarray(
+                    rotation_values, dtype=np.float64
+                ).reshape(3, 3)
+                self.manual_depth_to_color_translation_m = (
+                    np.asarray(translation_values, dtype=np.float64) * 0.001
+                )
+            else:
+                raise ValueError(
+                    "rgbd manual extrinsics need 9 rotation values and 3 translation values"
+                )
 
             self.color_subscription = self.create_subscription(
                 Image,
-                rgbd_cfg["color_topic"],
+                rgbd_cfg.get("color_topic", "/camera_chest/color/image_raw"),
                 self.color_callback,
                 qos_profile_sensor_data,
             )
-            self.camera_info_subscription = self.create_subscription(
-                CameraInfo,
-                rgbd_cfg["color_camera_info_topic"],
-                self.camera_info_callback,
-                qos_profile_sensor_data,
+            if use_rgbd:
+                self.camera_info_subscription = self.create_subscription(
+                    CameraInfo,
+                    rgbd_cfg["color_camera_info_topic"],
+                    self.camera_info_callback,
+                    qos_profile_sensor_data,
+                )
+                self.depth_subscription = self.create_subscription(
+                    Image,
+                    rgbd_cfg["depth_topic"],
+                    self.depth_callback,
+                    qos_profile_sensor_data,
+                )
+                self.depth_info_subscription = self.create_subscription(
+                    CameraInfo,
+                    rgbd_cfg["depth_camera_info_topic"],
+                    self.depth_camera_info_callback,
+                    qos_profile_sensor_data,
+                )
+            # This is an event for the policy coordinator: it is sent once
+            # when the fill target is first reached (and False on a manual
+            # reset), rather than on every camera frame.
+            self.pour_done_publisher = self.create_publisher(
+                Bool, "/pour_done", 10
             )
-            self.depth_subscription = self.create_subscription(
-                Image,
-                rgbd_cfg["depth_topic"],
-                self.depth_callback,
-                qos_profile_sensor_data,
-            )
-            self.depth_info_subscription = self.create_subscription(
-                CameraInfo,
-                rgbd_cfg["depth_camera_info_topic"],
-                self.depth_camera_info_callback,
-                qos_profile_sensor_data,
-            )
-            # The Orbbec extrinsics topic is a latched (transient-local) value.
-            # Match that QoS so this node also receives the one published before
-            # it started.
-            extrinsics_qos = QoSProfile(
-                depth=1,
-                reliability=QoSReliabilityPolicy.RELIABLE,
-                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
-            )
-            self.extrinsics_subscription = self.create_subscription(
-                Extrinsics,
-                rgbd_cfg["depth_to_color_extrinsics_topic"],
-                self.extrinsics_callback,
-                extrinsics_qos,
+            self.get_logger().info(
+                f"Subscribing to chest RGB: {rgbd_cfg.get('color_topic', '/camera_chest/color/image_raw')}"
             )
 
-            self.get_logger().info(
-                "Subscribing to chest RGB-D topics: "
-                f"color={rgbd_cfg['color_topic']}, "
-                f"depth={rgbd_cfg['depth_topic']}"
-            )
+        def publish_pour_done(self, done: bool):
+            """Publish the fill-complete state for the next ACT policy."""
+            self.pour_done_publisher.publish(Bool(data=done))
 
         @staticmethod
         def _stamp_to_seconds(msg):
@@ -155,35 +182,53 @@ def create_chest_camera(rgbd_cfg: dict):
             if matrix[0, 0] > 0.0 and matrix[1, 1] > 0.0:
                 self.latest_camera_matrix = matrix
                 self.latest_camera_distortion = np.asarray(msg.d, dtype=np.float64)
+                self.color_frame_id = msg.header.frame_id
 
         def depth_camera_info_callback(self, msg):
             matrix = np.asarray(msg.k, dtype=np.float64).reshape(3, 3)
             if matrix[0, 0] > 0.0 and matrix[1, 1] > 0.0:
                 self.latest_depth_matrix = matrix
                 self.latest_depth_distortion = np.asarray(msg.d, dtype=np.float64)
+                self.depth_frame_id = msg.header.frame_id
 
-        def extrinsics_callback(self, msg):
-            self.depth_to_color_rotation = np.asarray(
-                msg.rotation, dtype=np.float64
-            ).reshape(3, 3)
-            # Orbbec publishes raw OBExtrinsic translation in millimetres.
-            self.depth_to_color_translation_m = (
-                np.asarray(msg.translation, dtype=np.float64)
-                * rgbd_cfg["extrinsics_translation_scale_m"]
-            )
+        @staticmethod
+        def _rotation_matrix_from_quaternion(quaternion):
+            x, y, z, w = quaternion.x, quaternion.y, quaternion.z, quaternion.w
+            return np.array([
+                [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+            ], dtype=np.float64)
 
         def project_depth_to_color(self):
             """Register raw depth pixels in the color-camera image plane."""
             depth = self.latest_depth_m
             depth_matrix = self.latest_depth_matrix
             color_matrix = self.latest_camera_matrix
-            if any(value is None for value in (
-                self.depth_to_color_rotation,
-                self.depth_to_color_translation_m,
-                depth_matrix,
-                color_matrix,
-            )):
+            if depth_matrix is None or color_matrix is None:
                 return None
+            if self.manual_depth_to_color_rotation is not None:
+                rotation = self.manual_depth_to_color_rotation
+                translation = self.manual_depth_to_color_translation_m
+                self.last_projection_status = "depth_projected_to_color_config"
+            else:
+                if self.color_frame_id is None or self.depth_frame_id is None:
+                    return None
+                try:
+                    # Transform a 3-D point from the depth optical frame into
+                    # the color optical frame when the driver publishes TF.
+                    transform = self.tf_buffer.lookup_transform(
+                        self.color_frame_id, self.depth_frame_id, Time()
+                    ).transform
+                except tf2_ros.TransformException:
+                    return None
+                rotation = self._rotation_matrix_from_quaternion(transform.rotation)
+                translation = np.array([
+                    transform.translation.x,
+                    transform.translation.y,
+                    transform.translation.z,
+                ], dtype=np.float64)
+                self.last_projection_status = "depth_projected_to_color_tf"
 
             fy, fx = np.indices(depth.shape)
             z = depth.reshape(-1).astype(np.float64)
@@ -199,8 +244,7 @@ def create_chest_camera(rgbd_cfg: dict):
             ).reshape(-1, 2)
             depth_points = np.column_stack((rays[:, 0] * z[valid], rays[:, 1] * z[valid], z[valid]))
             color_points = (
-                depth_points @ self.depth_to_color_rotation.T
-                + self.depth_to_color_translation_m
+                depth_points @ rotation.T + translation
             )
             in_front = color_points[:, 2] > 0.0
             if not np.any(in_front):
@@ -231,7 +275,7 @@ def create_chest_camera(rgbd_cfg: dict):
             """Return the latest RGB frame plus compatible depth and intrinsics."""
             if self.latest_frame is None:
                 return None, None, None, None, "waiting_for_color"
-            if not rgbd_cfg.get("enabled", True):
+            if not use_rgbd:
                 return self.latest_frame, None, None, None, "rgbd_disabled"
             if self.latest_depth_m is None:
                 return self.latest_frame, None, None, None, "waiting_for_depth"
@@ -258,7 +302,7 @@ def create_chest_camera(rgbd_cfg: dict):
                 registered_depth,
                 self.latest_camera_matrix,
                 self.latest_camera_distortion,
-                "depth_projected_to_color",
+                self.last_projection_status,
             )
 
     if not rclpy.ok():
@@ -273,7 +317,8 @@ def draw_overlay(
     cup,
     filled,
     estimate,
-    display_ratio,
+    fill_ratio,
+    peak_ratio,
     target,
     enough,
     decision,
@@ -323,27 +368,40 @@ def draw_overlay(
                 2,
             )
 
-    if display_ratio is None:
-        level_text = "Fill: unavailable"
+    if fill_ratio is None:
+        fill_text = "Fill: unavailable"
     else:
-        level_text = f"Fill (peak): {display_ratio * 100:.1f}%"
+        fill_text = f"Fill: {fill_ratio * 100:.1f}%"
+
+    if peak_ratio is None:
+        peak_text = "Peak: unavailable"
+    else:
+        peak_text = f"Peak: {peak_ratio * 100:.1f}%"
 
     cv2.putText(
-        output, level_text, (20, 35),
+        output, fill_text, (20, 35),
         cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 3,
     )
     cv2.putText(
-        output, level_text, (20, 35),
+        output, fill_text, (20, 35),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 1,
+    )
+    cv2.putText(
+        output, peak_text, (20, 70),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 3,
+    )
+    cv2.putText(
+        output, peak_text, (20, 70),
         cv2.FONT_HERSHEY_SIMPLEX, 0.9, (20, 20, 20), 1,
     )
 
     status_text = f"Decision: {decision.status}"
     cv2.putText(
-        output, status_text, (20, 70),
+        output, status_text, (20, 105),
         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 3,
     )
     cv2.putText(
-        output, status_text, (20, 70),
+        output, status_text, (20, 105),
         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 20, 20), 1,
     )
 
@@ -351,21 +409,21 @@ def draw_overlay(
         f"Target: {target * 100:.1f}% | Enough: {str(enough).lower()}"
     )
     cv2.putText(
-        output, enough_text, (20, 105),
+        output, enough_text, (20, 140),
         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 3,
     )
     cv2.putText(
-        output, enough_text, (20, 105),
+        output, enough_text, (20, 140),
         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 20, 20), 1,
     )
 
     geometry_text = f"Measurement: {measurement_mode}"
     cv2.putText(
-        output, geometry_text, (20, 140),
+        output, geometry_text, (20, 175),
         cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 3,
     )
     cv2.putText(
-        output, geometry_text, (20, 140),
+        output, geometry_text, (20, 175),
         cv2.FONT_HERSHEY_SIMPLEX, 0.65, (20, 20, 20), 1,
     )
 
@@ -403,15 +461,42 @@ def main():
         default=0.0,
         help="Estimated stop-command latency in seconds.",
     )
+    parser.add_argument(
+        "--rectification", default=None,
+        help="Calibration YAML used for both training images and inference.",
+    )
+    parser.add_argument(
+        "--rectification-resize-input", action="store_true",
+        help="Resize matching-aspect-ratio input to the calibration resolution; verify identical camera view and crop first.",
+    )
+    parser.add_argument(
+        "--rgbd", action="store_true",
+        help="Enable experimental RGB-D estimation for the chest camera (default: RGB only).",
+    )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    rectifier = None
+    if args.rectification:
+        try:
+            from estimation.rectification import Rectifier
+        except ModuleNotFoundError as exc:
+            if exc.name != "estimation.rectification":
+                raise
+            raise RuntimeError(
+                "--rectification requires estimation/rectification.py; copy it to Thor first."
+            ) from exc
+        rectifier = Rectifier(args.rectification)
     source = args.source if args.source is not None else cfg["camera"]["source"]
 
     if isinstance(source, str) and source.isdigit():
         source = int(source)
 
     use_chest_camera = isinstance(source, str) and source.lower() == "chest"
+    if args.rgbd and not use_chest_camera:
+        parser.error("--rgbd is supported only with --source chest")
+    if args.rgbd and rectifier is not None:
+        parser.error("--rgbd cannot be combined with --rectification")
 
     model_cfg = cfg["model"]
     detector = FillDetector(
@@ -435,14 +520,17 @@ def main():
         alpha=est_cfg["ema_alpha"],
         max_frame_jump=est_cfg["max_frame_jump"],
     )
-    rgbd_cfg = cfg["rgbd"]
-    rgbd_estimator = RGBDHeightEstimator(
-        central_band_ratio=rgbd_cfg["central_band_ratio"],
-        sample_half_height_px=rgbd_cfg["sample_half_height_px"],
-        min_depth_samples=rgbd_cfg["min_depth_samples"],
-        min_depth_m=rgbd_cfg["min_depth_m"],
-        max_depth_m=rgbd_cfg["max_depth_m"],
-    )
+    rgbd_cfg = cfg.get("rgbd", {})
+    rgbd_estimator = None
+    if args.rgbd:
+        from estimation.rgbd_height_estimator import RGBDHeightEstimator
+        rgbd_estimator = RGBDHeightEstimator(
+            central_band_ratio=rgbd_cfg["central_band_ratio"],
+            sample_half_height_px=rgbd_cfg["sample_half_height_px"],
+            min_depth_samples=rgbd_cfg["min_depth_samples"],
+            min_depth_m=rgbd_cfg["min_depth_m"],
+            max_depth_m=rgbd_cfg["max_depth_m"],
+        )
 
     pour_cfg = cfg["pouring"]
     target = (
@@ -485,8 +573,8 @@ def main():
     cap = None
 
     if use_chest_camera:
-        chest_node, rclpy = create_chest_camera(rgbd_cfg)
-        print(f"Using ROS 2 chest RGB-D camera: {rgbd_cfg['color_topic']}")
+        chest_node, rclpy = create_chest_camera(rgbd_cfg, use_rgbd=args.rgbd)
+        print(f"Using ROS 2 chest camera: {rgbd_cfg.get('color_topic', '/camera_chest/color/image_raw')} ({'RGB-D experimental' if args.rgbd else 'RGB only'})")
     else:
         cap = cv2.VideoCapture(source)
         if not cap.isOpened():
@@ -527,6 +615,15 @@ def main():
                     camera_distortion = None
                     rgbd_status = "not_chest_camera"
 
+                if rectifier is not None:
+                    frame = rectifier.apply(frame, resize_input=args.rectification_resize_input)
+                    # Warped image coordinates do not match raw depth or camera
+                    # intrinsics. Never feed them to the RGB-D estimator.
+                    depth_m = None
+                    camera_matrix = None
+                    camera_distortion = None
+                    rgbd_status = "disabled_for_rectified_image"
+
                 frame_index += 1
                 timestamp = time.monotonic()
                 instances = detector.detect(frame)
@@ -536,6 +633,7 @@ def main():
 
                 estimate = None
                 filtered_ratio = None
+                corrected_ratio = None
                 raw_2d_ratio = None
                 rgbd_refinement = None
                 measurement_mode = "2D"
@@ -567,21 +665,28 @@ def main():
                         )
 
                         if filtered_ratio is not None:
+                            corrected_ratio = apply_fill_offset(filtered_ratio)
                             valid_frames += 1
                             peak_fill_ratio = (
-                                filtered_ratio
+                                corrected_ratio
                                 if peak_fill_ratio is None
-                                else max(peak_fill_ratio, filtered_ratio)
+                                else max(peak_fill_ratio, corrected_ratio)
                             )
 
                 if (
                     not target_reached
-                    and filtered_ratio is not None
+                    and corrected_ratio is not None
                     and valid_frames >= pour_cfg["min_valid_frames"]
-                    and filtered_ratio >= target
+                    and corrected_ratio >= target
                 ):
                     target_reached = True
-                    target_reached_ratio = filtered_ratio
+                    target_reached_ratio = corrected_ratio
+                    if chest_node is not None:
+                        chest_node.publish_pour_done(True)
+                        chest_node.get_logger().info(
+                            "Published /pour_done=True: fill target reached "
+                            f"({corrected_ratio:.3f} >= {target:.3f})"
+                        )
 
                 if target_reached:
                     from control.pouring_controller import PouringDecision
@@ -594,11 +699,11 @@ def main():
                         "target_reached_latched",
                     )
                 elif (
-                    filtered_ratio is not None
+                    corrected_ratio is not None
                     and valid_frames >= pour_cfg["min_valid_frames"]
                 ):
                     decision = controller.update(
-                        filtered_ratio,
+                        corrected_ratio,
                         timestamp,
                         stop_latency=args.stop_latency,
                     )
@@ -629,6 +734,7 @@ def main():
                     cup,
                     filled,
                     estimate,
+                    corrected_ratio,
                     peak_fill_ratio,
                     target,
                     enough,
@@ -640,6 +746,7 @@ def main():
                     "timestamp": timestamp,
                     "frame_index": frame_index,
                     "source": "chest" if use_chest_camera else str(source),
+                    "rectification": args.rectification,
                     "cup_detected": cup is not None,
                     "filled_region_detected": filled is not None,
                     "measurement_valid": bool(
@@ -650,9 +757,12 @@ def main():
                     "raw_fill_ratio": estimate.raw_ratio,
                     "raw_2d_fill_ratio": raw_2d_ratio,
                     "filtered_fill_ratio": filtered_ratio,
+                    "corrected_fill_ratio": corrected_ratio,
+                    "fill_offset": FILL_OFFSET,
                     "peak_fill_ratio": peak_fill_ratio,
                     "target_fill_ratio": target,
                     "enough": enough,
+                    "pour_done": target_reached,
                     "status": decision.status,
                     "stop_pouring": decision.stop_pouring,
                     "reason": decision.reason,
@@ -694,6 +804,8 @@ def main():
                         peak_fill_ratio = None
                         target_reached = False
                         target_reached_ratio = None
+                        if chest_node is not None:
+                            chest_node.publish_pour_done(False)
 
                 if decision.stop_pouring:
                     # Software recommendation only; connect this to a safe robot controller.

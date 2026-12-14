@@ -1,7 +1,7 @@
 import cv2
 from pathlib import Path
 
-video_path = r"/fill_level_estimation/datasets/video/file-001.mp4"
+video_path = "/home/robot/robotics-final-project/fill_level_estimation/datasets/video/train_file-002.mp4"
 output_root = Path(__file__).parent / "images"
 output_root.mkdir(parents=True, exist_ok=True)
 existing_numbers = [

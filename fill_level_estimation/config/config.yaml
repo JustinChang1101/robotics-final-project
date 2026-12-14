@@ -1,6 +1,6 @@
 # Model and inference settings
 model:
-  weights: "model/runs/yolo11n_seg/weights/best.pt"
+  weights: "/home/robot/robotics-final-project/fill_level_estimation/model/runs/yolo11n_seg-2/weights/best.pt"
   # weights: "C:\\Users\\Andrew\\Documents\\NTU\\MS1_fall\\Robotics\\Final Project\\robotics-final-project\\fill_level_estimation\\model\\runs\\yolo11n_seg-6\\weights\\best.pt"
   device: ""                 # Empty means Ultralytics chooses automatically
   image_size: 640
@@ -43,11 +43,13 @@ rgbd:
   color_camera_info_topic: "/camera_chest/color/camera_info"
   depth_topic: "/camera_chest/depth/image_raw"
   depth_camera_info_topic: "/camera_chest/depth/camera_info"
-  depth_to_color_extrinsics_topic: "/camera_chest/depth_to_color"
   # Orbbec uint16 depth images use millimetres by default.
   uint16_depth_scale_m: 0.001
-  # Orbbec Extrinsics.translation is also published in millimetres.
-  extrinsics_translation_scale_m: 0.001
+  # Fallback if camera driver does not publish depth-to-color TF. Copy the
+  # 9 rotation and 3 translation values from `ros2 topic echo --once
+  # /camera_chest/depth_to_color`. Translation is in millimetres.
+  manual_depth_to_color_rotation: null
+  manual_depth_to_color_translation_mm: null
   depth_is_aligned_to_color: false
   sync_slop_seconds: 0.08
   central_band_ratio: 0.40

@@ -1,0 +1,115 @@
+{
+  "color_stamp_ns": 1797239648267707904,
+  "depth_stamp_ns": 1797239648248983040,
+  "timestamp_delta_ms": 18.724864,
+  "color_frame_id": "camera_chest_color_optical_frame",
+  "depth_frame_id": "camera_chest_depth_optical_frame",
+  "depth_encoding": "16UC1",
+  "depth_scale_m_assumed": 0.001,
+  "valid_depth_fraction_full_image": 0.7816875,
+  "color_camera_info": {
+    "frame_id": "camera_chest_color_optical_frame",
+    "width": 1280,
+    "height": 720,
+    "distortion_model": "rational_polynomial",
+    "d": [
+      -3.087160110473633,
+      4.130840301513672,
+      -0.0006064705667085946,
+      -0.0007442210917361081,
+      -1.878587007522583,
+      -3.086925745010376,
+      4.140874862670898,
+      -1.8868950605392456
+    ],
+    "k": [
+      694.9725952148438,
+      0.0,
+      639.8665771484375,
+      0.0,
+      694.9616088867188,
+      363.085693359375,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "r": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "p": [
+      694.9725952148438,
+      0.0,
+      639.8665771484375,
+      0.0,
+      0.0,
+      694.9616088867188,
+      363.085693359375,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ]
+  },
+  "depth_camera_info": {
+    "frame_id": "camera_chest_depth_optical_frame",
+    "width": 320,
+    "height": 200,
+    "distortion_model": "rational_polynomial",
+    "d": [
+      0.0,
+      0.0,
+      0.0,
+      -0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "k": [
+      153.84982299804688,
+      0.0,
+      161.5670623779297,
+      0.0,
+      153.84982299804688,
+      99.19125366210938,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "r": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "p": [
+      153.84982299804688,
+      0.0,
+      161.5670623779297,
+      0.0,
+      0.0,
+      153.84982299804688,
+      99.19125366210938,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0
+    ]
+  },
+  "note": "Raw RGB and depth are not registered; validity is for the full depth image, not specifically the cup."
+}

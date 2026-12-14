@@ -8,7 +8,7 @@ version = "0.1.0"
 [tasks]
 build = {cmd = "colcon build --symlink-install", cwd = "ros_ws"}
 run = {cmd = "ros2 launch teleop teleop_bringup.launch.py", cwd = "ros_ws"}
-zero = { cmd = "ros2 topic pub --once /piper_joint_cmd sensor_msgs/msg/JointState '{name: [piper_joint1, piper_joint2, piper_joint3, piper_joint4, piper_joint5, piper_joint6, piper_joint7], position: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.04]}'", cwd = "ros_ws" }
+zero = { cmd = "ros2 topic pub --once /piper_joint_cmd sensor_msgs/msg/JointState '{name: [piper_joint1, piper_joint2, piper_joint3, piper_joint4, piper_joint5, piper_joint6, piper_joint7], position: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}'", cwd = "ros_ws" }
 begin = { cmd = "ros2 topic pub --once /piper_joint_cmd sensor_msgs/msg/JointState '{name: [piper_joint1, piper_joint2, piper_joint3, piper_joint4, piper_joint5, piper_joint6, piper_joint7], position: [-0.26, 2.02, -0.43, -0.02, -0.94, -0.07, 0.04]}'", cwd = "ros_ws" }
 
 [dependencies]
