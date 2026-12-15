@@ -12,11 +12,13 @@ Development options:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import os
 import sys
 import tempfile
+import threading
 import time
 import wave
 from collections import deque
@@ -37,12 +39,14 @@ DEFAULT_CHUNK_SEC = 0.05
 DEFAULT_SILENCE_SECONDS = 1.5
 DEFAULT_MIN_SPEECH_SECONDS = 0.3
 DEFAULT_PRE_SPEECH_SECONDS = 0.4
-DEFAULT_MAX_SPEECH_SECONDS = 30.0
+DEFAULT_MAX_SPEECH_SECONDS = 15.0
+DEFAULT_MAX_LISTEN_SECONDS = 0.0
 DEFAULT_AMBIENT_CALIBRATION_SECONDS = 0.4
 DEFAULT_MIN_AUTO_THRESHOLD = 0.015
 DEFAULT_NOISE_MULTIPLIER = 2.5
 DEFAULT_START_CONSECUTIVE_CHUNKS = 2
 DEFAULT_TAIL_KEEP_SECONDS = 0.3
+DEFAULT_LIVE_TRANSCRIPT_INTERVAL = 1.2
 
 
 class EmptyTranscriptError(RuntimeError):
@@ -244,15 +248,16 @@ def validate_fill_ratio(value: Any) -> float | None:
 
 
 def compute_rms(samples: np.ndarray) -> float:
-    """Compute normalized RMS amplitude in [0.0, 1.0] for int16 PCM samples."""
+    """Compute AC-coupled normalized RMS amplitude in [0.0, 1.0] for int16 PCM."""
     if samples.size == 0:
         return 0.0
     normalized = samples.astype(np.float32) / 32768.0
-    return float(np.sqrt(np.mean(normalized * normalized)))
+    centered = normalized - float(np.mean(normalized))
+    return float(np.sqrt(np.mean(centered * centered)))
 
 
 class UtteranceVAD:
-    """Adaptive energy-based VAD that waits indefinitely and ends on silence."""
+    """Adaptive energy-based VAD that waits and ends on silence, cap, or key press."""
 
     def __init__(
         self,
@@ -285,7 +290,10 @@ class UtteranceVAD:
 
         self.auto_threshold = self.vad_threshold <= 0
         pre_chunks = max(1, int(round(pre_speech_seconds / chunk_sec)))
+        wait_cap_sec = max_speech_seconds if max_speech_seconds > 0 else 15.0
+        wait_chunks = max(pre_chunks, int(round(wait_cap_sec / chunk_sec)))
         self.pre_speech_buffer: deque[np.ndarray] = deque(maxlen=pre_chunks)
+        self.wait_buffer: deque[np.ndarray] = deque(maxlen=wait_chunks)
         self.calibration_chunks = (
             max(0, int(round(ambient_calibration_seconds / chunk_sec)))
             if self.auto_threshold
@@ -295,10 +303,13 @@ class UtteranceVAD:
         self.recorded_chunks: list[np.ndarray] = []
 
         self.consecutive_loud_chunks = 0
+        self._consecutive_active_chunks = 0
+        self._speech_ref_rms = 0.0
         self.speech_sec = 0.0
         self.silent_sec = 0.0
         self.utterance_sec = 0.0
         self.ambient_rms = 0.0
+        self.stop_reason = ""
 
         if self.auto_threshold and initial_ambient_rms is not None:
             self.calibration_chunks = 0
@@ -308,15 +319,15 @@ class UtteranceVAD:
         elif self.auto_threshold and self.calibration_chunks > 0:
             self.state = "CALIBRATING"
             self.start_threshold = min_auto_threshold
-            self.stop_threshold = min_auto_threshold * 0.7
+            self.stop_threshold = min_auto_threshold * 0.72
         elif self.auto_threshold:
             self.state = "WAITING_FOR_SPEECH"
             self.start_threshold = min_auto_threshold
-            self.stop_threshold = min_auto_threshold * 0.7
+            self.stop_threshold = min_auto_threshold * 0.72
         else:
             self.state = "WAITING_FOR_SPEECH"
             self.start_threshold = self.vad_threshold
-            self.stop_threshold = self.vad_threshold * 0.7
+            self.stop_threshold = self.vad_threshold * 0.72
 
     def _update_auto_thresholds(self) -> None:
         self.start_threshold = max(
@@ -324,8 +335,8 @@ class UtteranceVAD:
             self.ambient_rms * self.noise_multiplier,
         )
         self.stop_threshold = max(
-            self.ambient_rms * 1.6,
-            self.start_threshold * 0.7,
+            self.ambient_rms * 1.8,
+            self.start_threshold * 0.72,
         )
 
     def feed(self, chunk: np.ndarray) -> bool:
@@ -338,15 +349,19 @@ class UtteranceVAD:
 
         if self.state == "CALIBRATING":
             self.pre_speech_buffer.append(samples)
+            self.wait_buffer.append(samples)
             self._calibration_rms.append(rms)
             if len(self._calibration_rms) >= self.calibration_chunks:
-                self.ambient_rms = float(np.median(self._calibration_rms))
+                median_rms = float(np.median(self._calibration_rms))
+                p90_rms = float(np.percentile(self._calibration_rms, 90))
+                self.ambient_rms = max(median_rms, p90_rms * 0.9)
                 self._update_auto_thresholds()
                 self.state = "WAITING_FOR_SPEECH"
             return False
 
         if self.state == "WAITING_FOR_SPEECH":
             self.pre_speech_buffer.append(samples)
+            self.wait_buffer.append(samples)
             if rms >= self.start_threshold:
                 self.consecutive_loud_chunks += 1
                 if self.consecutive_loud_chunks >= self.start_consecutive_chunks:
@@ -357,6 +372,8 @@ class UtteranceVAD:
                     )
                     self.utterance_sec = self.speech_sec
                     self.silent_sec = 0.0
+                    self._consecutive_active_chunks = 0
+                    self._speech_ref_rms = max(self.start_threshold, rms)
             else:
                 self.consecutive_loud_chunks = 0
                 if self.auto_threshold:
@@ -368,16 +385,32 @@ class UtteranceVAD:
         self.recorded_chunks.append(samples)
         self.utterance_sec += self.chunk_sec
 
-        if rms >= self.stop_threshold:
-            self.silent_sec = 0.0
+        effective_stop = self.stop_threshold
+        if self.speech_sec + 1e-9 >= 0.25:
+            effective_stop = max(
+                self.stop_threshold,
+                min(self._speech_ref_rms * 0.18, self.start_threshold * 1.5),
+            )
+
+        if rms >= effective_stop:
+            self._consecutive_active_chunks += 1
             self.speech_sec += self.chunk_sec
+            self._speech_ref_rms = (
+                0.85 * self._speech_ref_rms + 0.15 * min(rms, 0.5)
+            )
+            if self._consecutive_active_chunks >= 2:
+                self.silent_sec = 0.0
+            else:
+                self.silent_sec += self.chunk_sec
         else:
+            self._consecutive_active_chunks = 0
             self.silent_sec += self.chunk_sec
 
         if (
             self.max_speech_seconds > 0
             and self.utterance_sec + 1e-9 >= self.max_speech_seconds
         ):
+            self.stop_reason = "max_speech"
             self.state = "DONE"
             return True
 
@@ -390,7 +423,10 @@ class UtteranceVAD:
                 self.silent_sec = 0.0
                 self.utterance_sec = 0.0
                 self.consecutive_loud_chunks = 0
+                self._consecutive_active_chunks = 0
+                self._speech_ref_rms = 0.0
                 self.pre_speech_buffer.append(samples)
+                self.wait_buffer.append(samples)
                 return False
 
             silent_chunks = int(round(self.silent_sec / self.chunk_sec))
@@ -401,10 +437,27 @@ class UtteranceVAD:
             if 0 < trim_chunks < len(self.recorded_chunks):
                 self.recorded_chunks = self.recorded_chunks[:-trim_chunks]
 
+            self.stop_reason = "silence"
             self.state = "DONE"
             return True
 
         return False
+
+    def get_live_audio(self) -> np.ndarray:
+        """Return a snapshot of currently recorded speech samples (thread-safe copy)."""
+        chunks = list(self.recorded_chunks)
+        if not chunks:
+            return np.zeros(0, dtype=np.int16)
+        return np.concatenate(chunks).astype(np.int16, copy=False)
+
+    def force_finalize(self, reason: str = "key_press") -> np.ndarray:
+        """Stop immediately (key press or wait timeout), preserving buffered audio."""
+        if not self.recorded_chunks and self.wait_buffer:
+            self.recorded_chunks = list(self.wait_buffer)
+            self.utterance_sec = len(self.recorded_chunks) * self.chunk_sec
+        self.stop_reason = reason
+        self.state = "DONE"
+        return self.get_audio()
 
     def get_audio(self) -> np.ndarray:
         """Return captured utterance samples as a 1D int16 numpy array."""
@@ -483,7 +536,190 @@ def calibrate_ambient_rms(
     except Exception as exc:
         raise RuntimeError(f"Microphone calibration failed: {exc}") from exc
 
-    return float(np.median(rms_values)) if rms_values else 0.0
+    if not rms_values:
+        return 0.0
+    median_rms = float(np.median(rms_values))
+    p90_rms = float(np.percentile(rms_values, 90))
+    return max(median_rms, p90_rms * 0.9)
+
+
+def _encode_wav_bytes(samples: np.ndarray) -> bytes:
+    """Encode 1D int16 mono PCM samples into an in-memory WAV byte buffer."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(SAMPLE_RATE_HZ)
+        wav_file.writeframes(samples.tobytes())
+    return buf.getvalue()
+
+
+class StopKeyWatcher:
+    """Non-blocking Enter/Space key watcher for Windows and Linux terminals."""
+
+    def __init__(self, enabled: bool = True) -> None:
+        self.enabled = enabled
+        self._active = False
+        self._fd: int | None = None
+        self._old_termios: Any = None
+
+    def __enter__(self) -> "StopKeyWatcher":
+        if not self.enabled:
+            return self
+        try:
+            if not sys.stdin or not sys.stdin.isatty():
+                return self
+        except Exception:
+            return self
+
+        if sys.platform == "win32":
+            try:
+                import msvcrt
+
+                while msvcrt.kbhit():
+                    msvcrt.getwch()
+                self._active = True
+            except Exception:
+                self._active = False
+            return self
+
+        try:
+            import select
+            import termios
+            import tty
+
+            fd = sys.stdin.fileno()
+            old_settings = termios.tcgetattr(fd)
+            tty.setcbreak(fd)
+            while select.select([fd], [], [], 0)[0]:
+                os.read(fd, 64)
+            self._fd = fd
+            self._old_termios = old_settings
+            self._active = True
+        except Exception:
+            self._active = False
+        return self
+
+    def check_stopped(self) -> bool:
+        """Return True if Enter or Space was pressed; raise KeyboardInterrupt on Ctrl+C."""
+        if not self._active:
+            return False
+
+        if sys.platform == "win32":
+            import msvcrt
+
+            while msvcrt.kbhit():
+                ch = msvcrt.getwch()
+                if ch == "\x03":
+                    raise KeyboardInterrupt
+                if ch in ("\r", "\n", " "):
+                    return True
+            return False
+
+        import select
+
+        if self._fd is None:
+            return False
+        while select.select([self._fd], [], [], 0)[0]:
+            data = os.read(self._fd, 1)
+            if not data:
+                break
+            if data == b"\x03":
+                raise KeyboardInterrupt
+            if data in (b"\r", b"\n", b" "):
+                return True
+        return False
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._fd is not None and self._old_termios is not None:
+            try:
+                import termios
+
+                termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_termios)
+            except Exception:
+                pass
+        self._active = False
+        self._fd = None
+        self._old_termios = None
+
+
+class LiveTranscriptWorker:
+    """Background daemon that prints Siri-like partial transcripts while recording."""
+
+    def __init__(
+        self,
+        client: OpenAI,
+        get_audio_fn: Any,
+        language: str | None = None,
+        interval_sec: float = DEFAULT_LIVE_TRANSCRIPT_INTERVAL,
+    ) -> None:
+        self.client = client
+        self.get_audio_fn = get_audio_fn
+        self.language = language
+        self.interval_sec = max(0.5, float(interval_sec))
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_sample_count = 0
+        self._last_text = ""
+        self._last_line_len = 0
+        self._printed_any = False
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._run, name="mira_live_transcript", daemon=True
+        )
+        self._thread.start()
+
+    def _run(self) -> None:
+        min_samples = int(0.8 * SAMPLE_RATE_HZ)
+        last_req_t = time.monotonic() - self.interval_sec + 0.6
+
+        while not self._stop_event.wait(0.15):
+            now = time.monotonic()
+            if now - last_req_t < self.interval_sec:
+                continue
+
+            audio = self.get_audio_fn()
+            if audio.size < min_samples or audio.size <= self._last_sample_count:
+                continue
+
+            last_req_t = now
+            self._last_sample_count = int(audio.size)
+            try:
+                wav_bytes = _encode_wav_bytes(audio)
+                request: dict[str, Any] = {
+                    "model": TRANSCRIPTION_MODEL,
+                    "file": ("live.wav", wav_bytes, "audio/wav"),
+                    "timeout": 4.0,
+                }
+                if self.language:
+                    request["language"] = self.language
+                response = self.client.audio.transcriptions.create(**request)
+                text = response.text.strip()
+            except Exception:
+                continue
+
+            if self._stop_event.is_set() or not text or text == self._last_text:
+                continue
+
+            self._last_text = text
+            line = f"[即時辨識]: {text}"
+            pad = " " * max(0, self._last_line_len - len(line))
+            sys.stderr.write(f"\r{line}{pad}")
+            sys.stderr.flush()
+            self._last_line_len = len(line)
+            self._printed_any = True
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=0.25)
+        if self._printed_any:
+            sys.stderr.write("\n")
+            sys.stderr.flush()
+            self._printed_any = False
 
 
 def record_wav_until_silence(
@@ -498,8 +734,13 @@ def record_wav_until_silence(
     initial_ambient_rms: float | None = None,
     play_start_chime: bool = True,
     play_end_chime: bool = True,
-) -> dict[str, float]:
-    """Keep microphone open continuously and stop after post-speech silence."""
+    max_listen_seconds: float = DEFAULT_MAX_LISTEN_SECONDS,
+    allow_key_stop: bool = True,
+    live_transcript_client: OpenAI | None = None,
+    live_transcript_language: str | None = None,
+    live_transcript_interval: float = DEFAULT_LIVE_TRANSCRIPT_INTERVAL,
+) -> dict[str, Any]:
+    """Keep microphone open and stop on silence, max duration, or Enter/Space."""
     if silence_seconds <= 0:
         raise ValueError("--silence-seconds must be greater than zero")
     if min_speech_seconds < 0:
@@ -508,10 +749,14 @@ def record_wav_until_silence(
         raise ValueError("--pre-speech-seconds cannot be negative")
     if max_speech_seconds < 0:
         raise ValueError("--max-speech-seconds cannot be negative")
+    if max_listen_seconds < 0:
+        raise ValueError("--max-listen-seconds cannot be negative")
     if vad_threshold < 0:
         raise ValueError("--vad-threshold cannot be negative")
     if ambient_calibration_seconds < 0:
         raise ValueError("--ambient-calibration-seconds cannot be negative")
+    if live_transcript_interval <= 0:
+        raise ValueError("--live-transcript-interval must be greater than zero")
 
     block_frames = max(1, int(round(SAMPLE_RATE_HZ * DEFAULT_CHUNK_SEC)))
     selected_device: str | int | None = (
@@ -534,56 +779,99 @@ def record_wav_until_silence(
         play_beep(is_start=True)
         time.sleep(0.15)  # 避免環境殘留的叮咚餘音影響背景音量校準
 
+    stop_hints = [f"靜音結束={silence_seconds:g}s"]
+    if max_speech_seconds > 0:
+        stop_hints.append(f"單次最長={max_speech_seconds:g}s")
+    if max_listen_seconds > 0:
+        stop_hints.append(f"總等待上限={max_listen_seconds:g}s")
+    if allow_key_stop:
+        stop_hints.append("按 [Enter/空白鍵] 立即停止")
+    hint_text = ", ".join(stop_hints)
+
     listening_announced = False
     if vad.state == "CALIBRATING":
         print("正在校準環境背景音量...", file=sys.stderr)
     else:
         print(
             f"持續聆聽中，請開始說話...（背景底噪 RMS={vad.ambient_rms:.4f}, "
-            f"觸發門檻={vad.start_threshold:.4f}, 靜音結束={silence_seconds:g}s）",
+            f"觸發門檻={vad.start_threshold:.4f}, {hint_text}）",
             file=sys.stderr,
         )
         listening_announced = True
 
+    live_worker: LiveTranscriptWorker | None = None
+    listen_start_t = time.monotonic()
+
     try:
-        with sd.InputStream(
-            samplerate=SAMPLE_RATE_HZ,
-            channels=1,
-            dtype="int16",
-            blocksize=block_frames,
-            device=selected_device,
-        ) as stream:
-            while True:
-                prev_state = vad.state
-                chunk, _overflowed = stream.read(block_frames)
-                done = vad.feed(chunk[:, 0])
+        with StopKeyWatcher(enabled=allow_key_stop) as key_watcher:
+            with sd.InputStream(
+                samplerate=SAMPLE_RATE_HZ,
+                channels=1,
+                dtype="int16",
+                blocksize=block_frames,
+                device=selected_device,
+            ) as stream:
+                while True:
+                    if key_watcher.check_stopped():
+                        vad.force_finalize("key_press")
+                        break
 
-                if (
-                    prev_state == "CALIBRATING"
-                    and vad.state == "WAITING_FOR_SPEECH"
-                    and not listening_announced
-                ):
-                    print(
-                        f"持續聆聽中，請開始說話...（背景底噪 RMS={vad.ambient_rms:.4f}, "
-                        f"觸發門檻={vad.start_threshold:.4f}, 靜音結束={silence_seconds:g}s）",
-                        file=sys.stderr,
-                    )
-                    listening_announced = True
-                elif (
-                    prev_state == "WAITING_FOR_SPEECH"
-                    and vad.state == "RECORDING_SPEECH"
-                ):
-                    print("偵測到語音，錄音中...", file=sys.stderr)
-                elif (
-                    prev_state == "RECORDING_SPEECH"
-                    and vad.state == "WAITING_FOR_SPEECH"
-                ):
-                    print("偵測到短暫雜音，繼續聆聽...", file=sys.stderr)
+                    if (
+                        max_listen_seconds > 0
+                        and (time.monotonic() - listen_start_t) >= max_listen_seconds
+                    ):
+                        vad.force_finalize("max_listen")
+                        break
 
-                if done:
-                    break
+                    prev_state = vad.state
+                    chunk, _overflowed = stream.read(block_frames)
+                    done = vad.feed(chunk[:, 0])
+
+                    if (
+                        prev_state == "CALIBRATING"
+                        and vad.state == "WAITING_FOR_SPEECH"
+                        and not listening_announced
+                    ):
+                        print(
+                            f"持續聆聽中，請開始說話...（背景底噪 RMS={vad.ambient_rms:.4f}, "
+                            f"觸發門檻={vad.start_threshold:.4f}, {hint_text}）",
+                            file=sys.stderr,
+                        )
+                        listening_announced = True
+                    elif (
+                        prev_state == "WAITING_FOR_SPEECH"
+                        and vad.state == "RECORDING_SPEECH"
+                    ):
+                        print("偵測到語音，錄音中...", file=sys.stderr)
+                        if (
+                            live_transcript_client is not None
+                            and live_worker is None
+                        ):
+                            live_worker = LiveTranscriptWorker(
+                                live_transcript_client,
+                                vad.get_live_audio,
+                                language=live_transcript_language,
+                                interval_sec=live_transcript_interval,
+                            )
+                            live_worker.start()
+                    elif (
+                        prev_state == "RECORDING_SPEECH"
+                        and vad.state == "WAITING_FOR_SPEECH"
+                    ):
+                        if live_worker is not None:
+                            live_worker.stop()
+                            live_worker = None
+                        print("偵測到短暫雜音，繼續聆聽...", file=sys.stderr)
+
+                    if done:
+                        break
+    except KeyboardInterrupt:
+        raise
     except Exception as exc:  # device errors differ across operating systems
         raise RuntimeError(f"Microphone recording failed: {exc}") from exc
+    finally:
+        if live_worker is not None:
+            live_worker.stop()
 
     audio = vad.get_audio()
     duration_sec = audio.size / SAMPLE_RATE_HZ
@@ -593,10 +881,17 @@ def record_wav_until_silence(
         if audio.size > 0
         else 0.0
     )
+    reason_labels = {
+        "silence": "靜音自動結束",
+        "max_speech": f"達到單次最長 {max_speech_seconds:g}s 上限",
+        "key_press": "手動按鍵立即結束",
+        "max_listen": f"達到總等待 {max_listen_seconds:g}s 上限",
+    }
+    reason_text = reason_labels.get(vad.stop_reason, "停止錄音")
     print(
-        f"偵測到語音結束，停止錄音（總長度 {duration_sec:.2f}s, "
+        f"停止錄音（原因：{reason_text}｜總長度 {duration_sec:.2f}s, "
         f"有效語音 {vad.speech_sec:.2f}s, 最大振幅={peak_rms:.4f}, "
-        f"觸發門檻={vad.start_threshold:.4f}）。",
+        f"觸發門檻={vad.start_threshold:.4f}, 靜音門檻={vad.stop_threshold:.4f}）。",
         file=sys.stderr,
     )
 
@@ -611,6 +906,8 @@ def record_wav_until_silence(
         "peak_rms": peak_rms,
         "ambient_rms": vad.ambient_rms,
         "start_threshold": vad.start_threshold,
+        "stop_threshold": vad.stop_threshold,
+        "stop_reason": vad.stop_reason,
     }
 
 
@@ -687,8 +984,11 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
     )
     amount = raw_amount.strip() if valid_amount else None
 
+    detected_lang = "en" if parsed.get("language") == "en" else "zh"
+
     if valid_item and valid_amount:
         return {
+            "language": detected_lang,
             "status": "extracted",
             "item": item,
             "amount": amount,
@@ -696,7 +996,7 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
             "clarification": "",
         }
 
-    is_en = parsed.get("language") == "en"
+    is_en = detected_lang == "en"
     item_msg = ITEM_CLARIFICATION_EN if is_en else ITEM_CLARIFICATION_ZH
     amount_msg = AMOUNT_CLARIFICATION_EN if is_en else AMOUNT_CLARIFICATION_ZH
 
@@ -707,6 +1007,7 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
         clarification_parts.append(amount_msg)
 
     return {
+        "language": detected_lang,
         "status": "needs_clarification",
         "item": item,
         "amount": amount,
@@ -723,6 +1024,7 @@ def build_extraction_json(
     return {
         "schema_version": "1.0",
         "source": "voice",
+        "language": parsed.get("language", "zh"),
         "transcript": transcript,
         "status": parsed["status"],
         "item": parsed["item"],
@@ -781,6 +1083,28 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=DEFAULT_MAX_SPEECH_SECONDS,
         help=f"Max seconds for a single utterance in auto mode, 0 to disable (default: {DEFAULT_MAX_SPEECH_SECONDS}).",
+    )
+    parser.add_argument(
+        "--max-listen-seconds",
+        type=float,
+        default=DEFAULT_MAX_LISTEN_SECONDS,
+        help="Total listening timeout seconds in auto mode, 0 to wait indefinitely (default: 0).",
+    )
+    parser.add_argument(
+        "--no-key-stop",
+        action="store_true",
+        help="Disable pressing Enter/Space to stop recording early in auto mode.",
+    )
+    parser.add_argument(
+        "--no-live-transcript",
+        action="store_true",
+        help="Disable Siri-like live partial transcription while recording.",
+    )
+    parser.add_argument(
+        "--live-transcript-interval",
+        type=float,
+        default=DEFAULT_LIVE_TRANSCRIPT_INTERVAL,
+        help=f"Seconds between live partial transcript updates (default: {DEFAULT_LIVE_TRANSCRIPT_INTERVAL}).",
     )
     parser.add_argument(
         "--vad-threshold",
@@ -873,6 +1197,11 @@ def main() -> int:
                         max_speech_seconds=args.max_speech_seconds,
                         vad_threshold=args.vad_threshold,
                         ambient_calibration_seconds=args.ambient_calibration_seconds,
+                        max_listen_seconds=args.max_listen_seconds,
+                        allow_key_stop=not args.no_key_stop,
+                        live_transcript_client=None if args.no_live_transcript else client,
+                        live_transcript_language=args.language or None,
+                        live_transcript_interval=args.live_transcript_interval,
                     )
                 transcript = transcribe(
                     client,

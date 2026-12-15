@@ -24,11 +24,15 @@ MIC_DEVICE = "1" if IS_WINDOWS else "36"  # 把1換成你自己筆電的麥克�
 PLAY_CMD = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"] if IS_WINDOWS else ["paplay"]
 
 # 語音持續聆聽與自動結束偵測參數
-LISTEN_MODE = "auto"         # "auto": 持續開麥直到人講完話靜音後自動結束；"fixed": 固定秒數錄音
+LISTEN_MODE = "auto"         # "auto": 持續開麥直到講完靜音 / 達上限時間 / 按 Enter 或空白鍵結束；"fixed": 固定秒數錄音
 FIXED_SECONDS = 5.0          # LISTEN_MODE == "fixed" 時的固定錄音秒數
 SILENCE_SECONDS = 1.5        # 講完話後靜音幾秒自動結束偵測
 MIN_SPEECH_SECONDS = 0.3     # 最短有效語音秒數（過濾短暫雜音/敲擊聲）
-MAX_SPEECH_SECONDS = 30.0    # 單次最長錄音秒數上限（0 代表不限制）
+MAX_SPEECH_SECONDS = 15.0    # 講話超過幾秒後強制結束收音（吵雜環境保底用，0 代表不限制）
+MAX_LISTEN_SECONDS = 0.0     # 總聆聽等待上限秒數（0 代表不限制，等使用者開口）
+ALLOW_KEY_STOP = True        # 允許在終端機按 Enter 或空白鍵手動停止收音
+ENABLE_LIVE_TRANSCRIPT = True      # 錄音途中即時印出 buffer 區目前的辨識文字（像 Siri）
+LIVE_TRANSCRIPT_INTERVAL_SEC = 1.2 # 即時辨識更新間隔（秒）
 VAD_THRESHOLD = 0.0          # 語音音量觸發門檻（0 = 啟動時自動校準環境背景音，可手動設如 0.02）
 POST_SPEAK_DELAY_SEC = 0.3   # 機器人講完話後隔幾秒開始收音（0.3 秒避免收到喇叭尾音又不會等太久）
 PLAY_START_CHIME = False     # 互動模式講完話直接開麥不播開場叮咚，縮短等待時間
@@ -71,6 +75,14 @@ def speak(text: str, lang: str = "zh"):
     #subprocess.run(["paplay", wav_file], check=True) # MIRA
     #subprocess.run(["ffplay", "-nodisp", "-autoexit", mp3_file], check=True) # windows
 
+
+def speak_completion(lang: str = "zh"):
+    """根據一開始聽到的語言，在任務完成遞杯後播報結束語。"""
+    if lang == "zh":
+        speak("請慢用。", lang="zh")
+    else:
+        speak("Enjoy your food.", lang="en")
+
 def run_voice_command_loop():
     if not os.environ.get("OPENAI_API_KEY"):
         print(
@@ -108,6 +120,11 @@ def run_voice_command_loop():
                     initial_ambient_rms=ambient_rms,
                     play_start_chime=PLAY_START_CHIME,
                     play_end_chime=PLAY_END_CHIME,
+                    max_listen_seconds=MAX_LISTEN_SECONDS,
+                    allow_key_stop=ALLOW_KEY_STOP,
+                    live_transcript_client=client if ENABLE_LIVE_TRANSCRIPT else None,
+                    live_transcript_language=None,
+                    live_transcript_interval=LIVE_TRANSCRIPT_INTERVAL_SEC,
                 )
 
             try:
@@ -151,8 +168,13 @@ def run_voice_command_loop():
             print(f"[追問內容 (clarification)]: {clarification}")
         print("-" * 50)
 
-        # 自動判斷使用者剛剛講的是中文還是英文
-        user_lang = detect_language(transcript)
+        # 自動判斷使用者剛剛講的是中文還是英文（優先使用 LLM 判定的語系並存回 JSON）
+        user_lang = data.get("language") or detect_language(transcript)
+        data["language"] = user_lang
+        COMMAND_JSON_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
 
         # 情況 A：指令不完整或不支援 -> 用同語言唸出 clarification 並重新錄音
         if status == "needs_clarification" or not item or not amount:
