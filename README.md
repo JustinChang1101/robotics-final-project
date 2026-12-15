@@ -10,8 +10,8 @@
 
 ```text
 robotics-final-project/
-├── README.md                 # [本檔案] 全組共用總手冊（含主程式啟動與全組協作規範）
-├── run_final_project.py      # [核心主程式] 串接語音、導航、液位偵測與四階段手臂動作的總指揮
+├── README.md                 # [本檔案] 全組共用總手冊（含主程式啟動、雙機協作與 Git 規範）
+├── run_final_project.py      # [核心主程式] MIRA 端任務總指揮（串接語音、導航、視覺與狀態協調）
 ├── pixi.toml                 # 全組共用的套件設定檔
 ├── pixi.lock                 # 套件版本鎖定檔
 ├── voice/                    # 語音輸入與雙語互動模組
@@ -26,11 +26,11 @@ robotics-final-project/
 │   └── waypoints.yaml        # 地圖座標系下的站點座標 (pickup_station / handover_zone)
 ├── fill_level_estimation/    # 視覺液位高度估測模組
 │   ├── README.md             # 液位估測模組說明書
-│   └── main.py               # 訂閱胸前 RGB-D 相機即時計算杯內填充比例
+│   └── main.py               # 訂閱胸前 RGB 相機即時計算杯內填充比例，達標時發布 /pour_done
 ├── manipulation/             # MoveIt 機械手臂回正與安全放置模組
 │   ├── README.md             # 手臂控制與 MoveIt 測試說明書
-│   └── recover_and_place.py  # 倒料結束後將第 6 軸轉正、放回桌面並安全撤離
-└── vla-framework/            # ACT / VLA 策略推論框架
+│   └── recover_and_place.py  # 備用方案：固定軌跡將第 6 軸轉正、放回桌面並安全撤離
+└── vla-framework/            # ACT / VLA 策略推論框架（模型切換器 deploy_switch.py 執行於推論電腦）
     └── README.md             # 資料收集、模型訓練與 deploy.launch.py 部署指南
 ```
 
@@ -45,65 +45,71 @@ robotics-final-project/
 
 ## 2. 系統整合主程式 (`run_final_project.py`) 使用手冊
 
-`run_final_project.py` 是整個專題的**任務總指揮（狀態機）**，執行後會自動串接各組員的獨立程式，在每個階段自動切換控制權並印出即時進度，讓 MIRA 從接收語音指令開始，一路自動完成導航、倒料、收杯、送杯與語音回報。
+本專案採用**「雙機協作架構」**（所有機器與容器統一設定 **`ROS_DOMAIN_ID=1`**）：
+* **MIRA 主機 (`run_final_project.py`)**：負責語音辨識、Nav2 自主導航、胸前相機視覺液位監控，以及透過 ROS 2 `Bool` Topic 協調任務切換。
+* **推論電腦 (`deploy_switch.py`)**：負責接收 MIRA 發出的狀態訊號，自動切換執行四個階段的 ACT 模型並控制機械手臂。
 
-### 2.1 主程式運作流程總覽（共 7 階段）
+### 2.1 雙機協調流程總覽（共 5 階段）
 
 ```text
-[階段 0] 系統連線檢查 (Preflight Check)
-   │     確認底層手臂 (/arm)、MoveIt 與頻道設定正常，且無殘留程式搶佔控制權
+[階段 0] 跨機連線與硬體檢查 (Preflight Check, ROS_DOMAIN_ID=1)
+   │     確認底層手臂 (/arm) 在線，並確認遠端推論電腦的 deploy_switch.py 已連上線
    ▼
 [階段 1] 語音辨識與雙語追問 (voice/voice_interaction.py)
-   │     詢問使用者需求，解析出目標物品與填充比例 (寫入 voice/command.json)
+   │     詢問使用者需求，解析出目標物品與填充比例 (上限 0.8，寫入 voice/command.json)
    ▼
 [階段 2] 導航前往工作桌 (navigation/nav_to_goal.py -> pickup_station)
    │     導航至桌子準備點，並低速直線靠近 0.40 m 就定位
    ▼
-[階段 3] 抓杯倒料 + 視覺液位監控 (STAGE1_ACT + fill_level_estimation/main.py)
-   │     啟動階段一 ACT 抓取並倒料；一旦液位達標 (/pour_done 或 STOP_POURING)，
-   │     立刻發布 /pause_policy = True 並關閉 ACT，讓手臂凍結在當前位置
+[階段 3] 啟動視覺液位 & 觸發前三階段 ACT (fill_level_estimation + deploy_switch.py)
+   │     1. 啟動視覺液位估測 (main.py --source chest --target <比例>)
+   │     2. 發布 /pause_policy = True -> 通知 deploy_switch.py 依序執行前三個模型：
+   │        • 模型 1：抓瓶倒料 -> 液位達標時由視覺模組自動發布 /pour_done = True
+   │        • 模型 2：收到 /pour_done = True 後，將瓶子轉正放回桌上
+   │        • 模型 3：夾取裝好飲料的杯子 -> 完成後由 deploy_switch.py 發布 /return_navigation = True
    ▼
-[階段 4] 手臂回正與安全放杯 (MoveIt recover_and_place.py 或 STAGE2_ACT)
-   │     將傾斜的手腕轉正，把容器放回桌上固定點並安全撤回待機姿勢
+[階段 4] 導航返回使用者位置 (navigation/nav_to_goal.py -> handover_zone)
+   │     收到 /return_navigation = True 後，帶著杯子導航回到使用者前方
    ▼
-[階段 5] 夾取裝好飲料的杯子 (STAGE3_ACT)
-   │     啟動階段三 ACT 夾起倒好的杯子並擺好遞送姿勢，完成後發布 /return_navigation = True
-   ▼
-[階段 6] 導航返回使用者位置 (navigation/nav_to_goal.py -> handover_zone)
-   │     帶着杯子導航回到使用者前方，抵達後發布 /handover_start = True
-   ▼
-[階段 7] 遞杯給使用者 + 語音播報完成 (STAGE4_ACT + TTS)
-         啟動階段四 ACT 將杯子遞給使用者，完成後關閉 ACT 並播放「任務已完成，請慢用」
+[階段 5] 觸發第四階段 ACT 遞杯 + 語音播報完成
+         抵達使用者面前後，發布 /handover_start = True -> 通知最後一個 ACT 將杯子遞給使用者，
+         偵測到使用者接走或遞出定點穩定後，透過喇叭播報「任務已完成，請慢用。」
 ```
 
 ### 2.2 上機啟動標準步驟（Demo / 測試必看）
 
-整個系統分為**「Docker 容器內的底層常駐服務」**與**「MIRA 主機上的整合主程式」**兩部分，請依序啟動（兩邊皆使用預設 **`ROS_DOMAIN_ID=0`**）：
+請依照以下順序在各終端機啟動服務（**務必確認所有終端機與容器皆設定 `export ROS_DOMAIN_ID=1`**）：
 
-#### 步驟一：在 `isaac-ros` Docker 容器內啟動底層服務（需開 2 個終端機分頁）
+#### 步驟一：在 `isaac-ros` Docker 容器內啟動底層服務（MIRA 端）
 
-1. **容器分頁 1 — 啟動底盤、相機、手臂驅動、SLAM 感知與 Nav2 導航**：
-   ```bash
-   docker exec -it isaac-ros bash
-   source /home/admin/ws/install/setup.bash
-   ros2 launch ~/robotics-final-project/navigation/final_project.launch.py
-   ```
-   > **重要檢查**：啟動後請確認終端機沒有出現 `can_piper is loss` 錯誤。若有其他分頁開著 Quest 3S 遙操作（`/teleop_control` 或 `/ik`），**務必先關掉**，否則會跟主程式搶手臂控制權。
+打開終端機進入容器，啟動底盤、相機、手臂驅動、SLAM 感知與 Nav2 導航：
+```bash
+docker exec -it isaac-ros bash
+export ROS_DOMAIN_ID=1
+source /home/admin/ws/install/setup.bash
+ros2 launch ~/robotics-final-project/navigation/final_project.launch.py
+```
+> **重要檢查**：啟動後請確認終端機沒有出現 `can_piper is loss` 錯誤。若有其他分頁開著 Quest 3S 遙操作（`/teleop_control` 或 `/ik`），**務必先關掉**，否則會跟 ACT 模型搶手臂控制權。
 
-2. **容器分頁 2 — 在背景啟動 MoveIt 手臂路徑規劃服務**（不開第二個 RViz 視窗，節省 GPU 資源）：
-   ```bash
-   docker exec -it isaac-ros bash
-   source /home/admin/ws/install/setup.bash
-   ros2 launch mobile_manipulator_moveit_config moveit.launch.py visualize:=false
-   ```
+#### 步驟二：在推論電腦啟動 ACT 模型切換器 (`deploy_switch.py`)
 
-#### 步驟二：在 MIRA 主機啟動整合主程式 (`run_final_project.py`)
+在負責跑 ACT 模型的另一台電腦上，確認與 MIRA 連在同一個區域網路，並啟動 `deploy_switch.py`：
+```bash
+export ROS_DOMAIN_ID=1
+python3 deploy_switch.py
+```
 
+<<<<<<< HEAD
 1. 打開 MIRA 主機終端機，進入專案目錄與 Pixi 環境，設定 OpenAI 金鑰後即可執行：
+=======
+#### 步驟三：在 MIRA 主機啟動整合主程式 (`run_final_project.py`)
+>>>>>>> 862cd935d4afd7b122320a5c81cb761496d62ebc
 
+打開 MIRA 主機終端機，進入專案目錄與 Pixi 環境，設定 OpenAI 金鑰後執行：
 ```bash
 cd ~/robotics-final-project
 pixi shell
+export ROS_DOMAIN_ID=1
 export OPENAI_API_KEY="sk-proj-貼上你的合法API金鑰"
 
 # 方式 A：【推薦測試用】單步確認模式（每完成一個階段會暫停，按 Enter 才執行下一階段）
@@ -170,21 +176,9 @@ python run_final_project.py
 
 ### 2.3 主程式內部可調整參數一覽 (`CONFIG` 區塊)
 
-組員不需要看懂整支程式的邏輯，只要打開 `run_final_project.py` 最上方的 **`CONFIG = { ... }`** 字典，就能調整所有模型權重、模式切換與判定門檻：
+組員不需要看懂整支程式的邏輯，只要打開 `run_final_project.py` 最上方的 **`CONFIG = { ... }`** 字典，就能調整導航距離、視覺暖機時間與遞杯結束判定門檻：
 
-#### 1. 階段二模式切換與 4 個 ACT 模型設定
-
-| 參數名稱 | 可填數值 / 格式 | 功能說明 |
-| :--- | :--- | :--- |
-| `STAGE2_MODE` | `"moveit"` 或 `"act"` | 決定**倒完料後的放杯動作**要用哪種方法：<br>• `"moveit"`：呼叫 `manipulation/recover_and_place.py` 用固定軌跡回正放杯（預設、最穩定）。<br>• `"act"`：呼叫下方 `STAGE2_ACT` 模型執行回正放杯。 |
-| `STAGE1_ACT` | `model` / `repo` / `default_task` | **階段一 ACT**：負責在工作桌前抓取容器並執行倒料。 |
-| `STAGE2_ACT` | `model` / `repo` / `default_task` | **階段二 ACT**：負責將倒完料的容器轉正並放回桌上（僅在 `STAGE2_MODE="act"` 時啟用）。 |
-| `STAGE3_ACT` | `model` / `repo` / `default_task` | **階段三 ACT**：負責從桌上夾起裝好飲料的杯子，準備帶給使用者。 |
-| `STAGE4_ACT` | `model` / `repo` / `default_task` | **階段四 ACT**：負責在抵達使用者面前後，將杯子伸出遞給使用者。 |
-
-> **如何修改 ACT 模型？** 只要把各階段裡面的 `"model"` 改成 HuggingFace Repo ID 或本機 Checkpoint 資料夾路徑，`"repo"` 改成對應的資料集名稱即可（格式與 `vla-framework/README.md` 相同）。
-
-#### 2. 導航站點與靠近距離設定（對應 `navigation/waypoints.yaml`）
+#### 1. 導航站點與靠近距離設定（對應 `navigation/waypoints.yaml`）
 
 | 參數名稱 | 預設值 | 功能說明 |
 | :--- | :--- | :--- |
@@ -193,28 +187,37 @@ python run_final_project.py
 | `HANDOVER_WAYPOINT` | `"handover_zone"` | 使用者遞送點在 `waypoints.yaml` 中的站點名稱。 |
 | `HANDOVER_APPROACH_DIST` | `0.00` (公尺) | 抵達使用者點後的額外前衝距離（預設 `0.0` 避免撞到使用者）。 |
 
-#### 3. 階段二、三、四 ACT 的自動結束判定門檻
-
-主程式會即時監聽 `/piper_joint_states`，當滿足以下條件時自動停止當前 ACT 並進入下一階段：
+#### 2. 視覺液位估測設定（對應 `fill_level_estimation/main.py`）
 
 | 參數名稱 | 預設值 | 功能說明 |
 | :--- | :--- | :--- |
-| `GRIPPER_OPEN_THRESH` | `0.025` (公尺) | 夾爪寬度 (`piper_joint7`) **大於**此值時，判定為「已放開杯子」（用於階段二放杯與階段四使用者接走杯子）。 |
-| `GRIPPER_HOLD_THRESH` | `0.028` (公尺) | 夾爪寬度 (`piper_joint7`) **小於**此值時，判定為「已握住杯子」（用於階段三夾取杯子）。 |
-| `STILL_DELTA_THRESH` | `0.015` (弧度) | 連續取樣之間 6 軸最大角度變化量**小於**此值持續 `0.8`～`1.5` 秒時，判定手臂已抵達終點並停穩。 |
+| `FILL_WARMUP_SEC` | `2.0` (秒) | 啟動 YOLO 視覺程序後等待幾秒再發布 `/pause_policy=True`，確保胸前相機已開始收圖。 |
+| `FILL_STOP_AFTER_POUR` | `True` | 收到 `/pour_done=True` 後（延遲 `1.5` 秒確保封包送達）自動關閉視覺程序，釋放 Thor GPU 資源。 |
+
+#### 3. 階段五（遞杯給使用者）結束判定門檻
+
+發布 `/handover_start = True` 後，主程式會即時監聽 `/piper_joint_states`，滿足以下條件時自動判定遞杯完成並播報結束語音：
+
+| 參數名稱 | 預設值 | 功能說明 |
+| :--- | :--- | :--- |
+| `HANDOVER_MIN_SEC` | `5.0` (秒) | 發布 `/handover_start` 後至少等待幾秒才開始偵測是否完成（避免手臂剛起步就被誤判）。 |
+| `HANDOVER_STILL_HOLD_SEC` | `1.5` (秒) | 手臂遞出定點保持靜止幾秒後視為遞杯完成。 |
+| `HANDOVER_TIMEOUT_SEC` | `20.0` (秒) | 遞杯階段的最大等待秒數上限（超時自動結束）。 |
+| `GRIPPER_OPEN_THRESH` | `0.025` (公尺) | 夾爪寬度 (`piper_joint7`) **大於**此值時，判定使用者已接走杯子。 |
+| `STILL_DELTA_THRESH` | `0.015` (弧度) | 連續取樣之間 6 軸最大角度變化量**小於**此值時，判定手臂已抵達遞杯終點並停穩。 |
 
 ### 2.4 主程式常見錯誤與快速排除
 
-* **錯誤 1：`[錯誤] 偵測不到機械手臂底層驅動 (/arm)！`**
-  * **原因**：容器內的 `final_project.launch.py` 尚未啟動、手臂電源未開，或 `final_project.launch.py` 中 `arm_controller_type="trajectory"` 參數把 `/piper_joint_cmd` 關掉了。
-  * **解決**：確認手臂電源與急停開關已旋開，並在容器內執行 `ros2 topic info /piper_joint_cmd` 確認 `Subscription count: 1`（若為 `0`，請移除 `final_project.launch.py` 中的 `arm_controller_type="trajectory"`）。
-* **錯誤 2：`[警告] 目前有其他節點正在發布 /piper_joint_cmd`**
-  * **原因**：Quest 3S 遙操作（`/teleop_control`、`/ik`）或上一次測試殘留的 `deploy` 節點沒有關閉。
-  * **解決**：在容器內執行 `pkill -INT -f "teleop" && pkill -INT -f "ik"`，或在主機執行 `pkill -INT -f "deploy"`，直到 `ros2 topic info /piper_joint_cmd` 的 `Publisher count` 變為 `0`。
-* **錯誤 3：`[錯誤] STAGE2_MODE 設為 'moveit'，但偵測不到 MoveIt 規劃服務！`**
-  * **原因**：容器分頁 2 的 `moveit.launch.py` 尚未啟動。
-  * **解決**：在 `isaac-ros` 容器內執行 `ros2 launch mobile_manipulator_moveit_config moveit.launch.py visualize:=false`。
-* **緊急中斷方式**：任何時候只要按下 **`Ctrl + C`**（或拍下 MIRA 機身上的紅色實體急停按鈕），主程式會立刻發布 `/pause_policy = True` 並安全關閉所有正在執行的 ACT 與視覺子程序。
+* **錯誤 1：`[警告] 尚未偵測到另一台電腦上的 deploy_switch.py 訂閱 /pause_policy 或 /handover_start！`**
+  * **原因**：另一台電腦還沒啟動 `deploy_switch.py`，或是兩邊的 `ROS_DOMAIN_ID` 不一致（未設為 `1`）、防火牆阻擋 UDP 封包。
+  * **解決**：確認兩台電腦在同一個 Wi-Fi / 區網下，且都執行了 `export ROS_DOMAIN_ID=1` 並啟動 `deploy_switch.py`。
+* **錯誤 2：`[錯誤] 偵測不到機械手臂底層驅動 (/arm)！`**
+  * **原因**：容器內的 `final_project.launch.py` 尚未啟動、未設定 `ROS_DOMAIN_ID=1`，或 `final_project.launch.py` 中 `arm_controller_type="trajectory"` 參數把 `/piper_joint_cmd` 關掉了。
+  * **解決**：在容器內執行 `export ROS_DOMAIN_ID=1` 並用 `ros2 topic info /piper_joint_cmd` 確認 `Subscription count: 1`（若為 `0`，請移除 `final_project.launch.py` 中的 `arm_controller_type="trajectory"`）。
+* **錯誤 3：倒料時視覺已顯示達標，但手臂沒有停下來**
+  * **原因**：`fill_level_estimation/main.py` 內設有經驗補償值 `FILL_OFFSET = 0.10`（實際液位高度須比目標值多 `10%` 才會觸發 `/pour_done = True`）。
+  * **解決**：確認胸前相機沒有被手臂遮擋視線；若需微調觸發敏感度，可修改 `fill_level_estimation/main.py` 上方的 `FILL_OFFSET`。
+* **緊急中斷方式**：任何時候只要按下 **`Ctrl + C`**（或拍下 MIRA 機身上的紅色實體急停按鈕），主程式會立刻安全關閉子程序。
 
 ---
 
