@@ -28,6 +28,7 @@ setup(
     entry_points={
         'console_scripts': [
             'deploy = deploy.deploy:main',
+            'deploy_switch = deploy.deploy_switch:main',
         ],
     },
 )

@@ -99,7 +99,7 @@ robotics-final-project/
 
 #### 步驟二：在 MIRA 主機啟動整合主程式 (`run_final_project.py`)
 
-打開 MIRA 主機終端機，進入專案目錄與 Pixi 環境，設定 OpenAI 金鑰後即可執行：
+1. 打開 MIRA 主機終端機，進入專案目錄與 Pixi 環境，設定 OpenAI 金鑰後即可執行：
 
 ```bash
 cd ~/robotics-final-project
@@ -112,7 +112,6 @@ python run_final_project.py --step-by-step
 # 方式 B：【正式 Demo 用】全自動連續執行（從語音詢問一路跑到任務完成）
 python run_final_project.py
 ```
-
 #### 命令列參數說明（CLI Flags）
 
 | 指令參數 | 說明 | 適用時機 |
@@ -120,6 +119,52 @@ python run_final_project.py
 | `python run_final_project.py` | **全自動模式**：所有階段依序自動執行不暫停。 | 正式 Demo 展示 |
 | `--step-by-step` | **單步確認模式**：每個階段開始前會在終端機暫停並提示下一步動作，確認環境安全後按 `Enter` 才繼續。 | 整合測試、分段驗收 |
 | `--skip-voice` | **跳過語音收音**：不開啟麥克風，直接沿用上一次寫入 `voice/command.json` 的物品與份量設定（可搭配 `--step-by-step` 一起使用）。 | 環境嘈雜或純測導航與手臂動作時 |
+2. 打開 proart，啟動四個模型（一個程序內依序切換，模型一次全部載入）：
+
+   ```bash
+   ros2 launch deploy deploy_switch.launch.py \
+   model:=advanced-control/act_piper_pour_rice_pour       repo:=advanced-control/piper_pour_rice_pour \
+   model2:=advanced-control/act_piper_pour_rice_return    repo2:=advanced-control/piper_pour_rice_return \
+   model3:=advanced-control/act_piper_pick_sinkcup_1208   repo3:=advanced-control/piper_pick_sinkcup_1208 \
+   model4:=advanced-control/act_piper_give_cup_different_env      repo4:=advanced-control/piper_give_cup_merged_living_room \
+   standby_pose:="-0.26,2.02,-0.43,-0.02,-0.94,-0.07" standby_tol:=0.05 \
+   handover_pose:="0,0,0,0,0,0" handover_tol:=0.05 handover_wait:=3.0
+   ```
+
+看到下面這行代表載入完成，此時**手臂暫停中**，收到/pause_policy=false才會開始動作：
+
+   ```
+   deploy_switch ready with 4 model(s) [...], PAUSED. Press left grip to start.
+   ```
+
+#### 參數說明
+
+| 參數 | 說明 |
+|---|---|
+| `model` / `repo` ... `model4` / `repo4` | 依序為 倒米、回正、夾水槽杯、遞杯。`model` 是訓練好的模型，`repo` 是**該模型訓練時用的資料集**（用來讀正規化統計值，不是模型名稱，填錯會出現 404 或動作偏掉） |
+| `standby_pose` | 回正模型結束的待機姿勢（前 6 軸，rad）。手臂到達後才會切到夾杯模型 |
+| `standby_tol` | 判定到達待機姿勢的最大關節誤差（rad），預設 0.05 |
+| `handover_pose` | 夾杯模型結束、遞杯模型開始的姿勢（前 6 軸，rad） |
+| `handover_tol` | 判定到達遞杯起始姿勢的最大關節誤差（rad），預設 0.05 |
+| `handover_wait` | 到達遞杯起始姿勢後，等待幾秒再發布 `/return_navigation`，預設 3.0 |
+| `blend_steps`（選用） | 切換模型後，從目前關節平滑過渡到模型輸出所用的步數，越大越平順，預設 25 |
+| `n_action_steps`（選用） | 每次預測的動作塊執行幾步後重新看影像，越小越會邊看邊修正，預設用模型自己的值 |
+
+#### 模型切換流程
+
+| 切換 | 觸發條件 |
+|---|---|
+| 倒米 → 回正 | 收到 `/pour_done = True`（由視覺液位估測發布） |
+| 回正 → 夾水槽杯 | `/pour_done` 已觸發，且手臂到達 `standby_pose` |
+| 夾水槽杯 → 暫停 | 手臂到達 `handover_pose`：自動暫停，等 `handover_wait` 秒後發布 `/return_navigation = True`，導航回使用者位置 |
+| 暫停 → 遞杯 | 導航抵達並看到人，收到 `/handover_start = True` 後自動繼續 |
+
+#### 常見問題
+
+- **一直顯示 `Waiting for data... missing: ...`**：後面列出的就是還沒收到資料的項目（`joint_state` 或某個相機），先確認該 topic 有在發布。
+- **`FileNotFoundError ... meta/info.json` 或 HF 404**：`repo` 填成模型名稱或資料集不存在，請填訓練用的資料集名稱，且本機要有（`~/.cache/huggingface/lerobot/<repo>/`）。
+- **一直停在 `waiting for standby pose`**：手臂停在待機姿勢附近但沒進公差內，可適度調大 `standby_tol`。
+- **切換時動作卡頓**：調大 `blend_steps`（例如 45）。
 
 ---
 
