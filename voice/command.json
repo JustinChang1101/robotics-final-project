@@ -1,10 +1,11 @@
 {
   "schema_version": "1.0",
   "source": "voice",
-  "transcript": "只有一杯一分滿米。",
+  "language": "en",
+  "transcript": "Ah well, then just give me a few green beans.",
   "status": "extracted",
-  "item": "米",
-  "amount": "一分滿",
-  "amount_ratio": 0.1,
+  "item": "green beans",
+  "amount": "a few",
+  "amount_ratio": 0.3,
   "clarification": ""
 }
