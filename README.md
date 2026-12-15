@@ -99,11 +99,8 @@ export ROS_DOMAIN_ID=1
 python3 deploy_switch.py
 ```
 
-<<<<<<< HEAD
-1. 打開 MIRA 主機終端機，進入專案目錄與 Pixi 環境，設定 OpenAI 金鑰後即可執行：
-=======
+
 #### 步驟三：在 MIRA 主機啟動整合主程式 (`run_final_project.py`)
->>>>>>> 862cd935d4afd7b122320a5c81cb761496d62ebc
 
 打開 MIRA 主機終端機，進入專案目錄與 Pixi 環境，設定 OpenAI 金鑰後執行：
 ```bash
