@@ -41,7 +41,12 @@ ROOT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT_DIR / "voice"))
 sys.path.insert(0, str(ROOT_DIR / "navigation"))
 
-from voice_interaction import run_voice_command_loop, speak  # noqa: E402
+from voice_interaction import (  # noqa: E402
+    detect_language,
+    run_voice_command_loop,
+    speak,
+    speak_completion,
+)
 from nav_to_goal import navigate_to_waypoint  # noqa: E402
 
 
@@ -318,9 +323,15 @@ def main() -> int:
 
         item = voice_data.get("item", "water")
         amount = voice_data.get("amount", "half")
+        user_lang = voice_data.get("language") or detect_language(
+            voice_data.get("transcript", "")
+        )
         target_ratio = float(voice_data.get("amount_ratio", 0.5))
         target_ratio = min(max(target_ratio, 0.1), 0.8)
-        print(f"[階段 1 完成] 目標物品='{item}', 份量='{amount}' (目標液位比例={target_ratio:.2f})")
+        print(
+            f"[階段 1 完成] 目標物品='{item}', 份量='{amount}' "
+            f"(目標液位比例={target_ratio:.2f}, 語言='{user_lang}')"
+        )
 
         # ======================================================================
         # 階段 2：導航前往工作桌 (Navigation -> pickup_station)
@@ -468,7 +479,7 @@ def main() -> int:
         print("\n" + "=" * 68)
         print("[任務完成] 所有階段執行完畢！正在透過喇叭播報完成提示...")
         print("=" * 68)
-        speak("任務已完成，請慢用。", lang="zh")
+        speak_completion(user_lang)
         return 0 if ok else 1
 
     except KeyboardInterrupt:
