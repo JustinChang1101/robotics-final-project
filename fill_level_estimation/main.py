@@ -16,7 +16,7 @@ from control.pouring_controller import PouringController
 
 
 # Empirical correction in fill-ratio units: 0.15 means 15 percentage points.
-FILL_OFFSET = 0.10
+FILL_OFFSET = 0.0
 
 
 def apply_fill_offset(ratio: float) -> float:
@@ -790,6 +790,17 @@ def main():
                         )
                     writer.write(annotated)
 
+                if frame_index % 10 == 0:
+                    fill_str = f"{corrected_ratio * 100:.1f}%" if corrected_ratio is not None else "N/A"
+                    peak_str = f"{peak_fill_ratio * 100:.1f}%" if peak_fill_ratio is not None else "N/A"
+                    print(
+                        f"[液位監控] frame={frame_index} | cup={cup is not None} | "
+                        f"filled={filled is not None} | Fill={fill_str} | "
+                        f"Peak={peak_str} | Target={target * 100:.1f}% | "
+                        f"有效幀={valid_frames}/{pour_cfg['min_valid_frames']}",
+                        flush=True,
+                    )
+                
                 if output_cfg["show_window"]:
                     cv2.imshow("Fill Level Estimation", annotated)
                     key = cv2.waitKey(1) & 0xFF

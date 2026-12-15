@@ -1,10 +1,10 @@
 {
   "schema_version": "1.0",
   "source": "voice",
-  "transcript": "Bring me a small portion of chocolate beans.",
+  "transcript": "只有一杯一分滿米。",
   "status": "extracted",
-  "item": "chocolate beans",
-  "amount": "small portion",
-  "amount_ratio": 0.3,
+  "item": "米",
+  "amount": "一分滿",
+  "amount_ratio": 0.1,
   "clarification": ""
 }

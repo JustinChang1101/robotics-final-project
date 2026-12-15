@@ -293,7 +293,7 @@ def main() -> int:
         if not node.preflight_check():
             return 1
 
-        node.publish_flag(node.pause_pub, "/pause_policy", False)
+        node.publish_flag(node.pause_pub, "/pause_policy", True)
         node.publish_flag(node.pour_done_pub, "/pour_done", False)
         node.publish_flag(node.return_nav_pub, "/return_navigation", False)
         node.publish_flag(node.handover_start_pub, "/handover_start", False)
@@ -392,9 +392,9 @@ def main() -> int:
         print(f"[階段 3] 等待 {CONFIG['FILL_WARMUP_SEC']} 秒讓視覺液位模組就緒...")
         node.spin_sleep(CONFIG["FILL_WARMUP_SEC"])
 
-        # 3B. 發布 /pause_policy = True -> 通知另一台電腦的 deploy_switch.py 開始執行前三個模型
-        node.publish_flag(node.pause_pub, "/pause_policy", True)
-        print("[階段 3 進行中] 已發送 /pause_policy = True！前三個 ACT 模型開始自動切換運作...")
+        # 3B. 發布 /pause_policy = False -> 通知另一台電腦的 deploy_switch.py 開始執行前三個模型
+        node.publish_flag(node.pause_pub, "/pause_policy", False)
+        print("[階段 3 進行中] 已發送 /pause_policy = False！前三個 ACT 模型開始自動切換運作...")
         print("  • 流程進度：(1) 抓瓶倒料 -> 等待 /pour_done=True -> (2) 放回瓶子 -> (3) 夾取倒好的杯子")
 
         # 3C. 持續等待 /return_navigation == True
