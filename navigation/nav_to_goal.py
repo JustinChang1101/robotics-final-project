@@ -76,6 +76,9 @@ def main() -> int:
         if not navigate_to_waypoint(navigator, target):
             return 1
 
+        if target != "pickup_station":
+            return 0
+
         # 第二段：低速直線靠近
         print("[Nav2] 開始低速靠近...")
         navigator.driveOnHeading(dist=0.40, speed=0.06, time_allowance=10)
