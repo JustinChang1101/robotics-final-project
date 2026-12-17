@@ -15,13 +15,27 @@ from estimation.temporal_filter import TemporalFilter
 from control.pouring_controller import PouringController
 
 
-# Empirical correction in fill-ratio units: 0.15 means 15 percentage points.
-FILL_OFFSET = 0.0
+# Measured fill ratio -> actual fill ratio, from the physical fill tests.
+# Linear interpolation between these points forms a monotonic, nonlinear
+# calibration curve without the unstable extrapolation of a high-order fit.
+CALIBRATION_MEASURED_RATIOS = np.array(
+    [0.00, 0.33, 0.38, 0.45, 0.50, 0.59, 0.64, 0.70, 0.74, 0.80, 0.95],
+    dtype=np.float32,
+)
+CALIBRATION_ACTUAL_RATIOS = np.array(
+    [0.00, 0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90, 1.00],
+    dtype=np.float32,
+)
 
 
-def apply_fill_offset(ratio: float) -> float:
-    """Correct an accepted measurement without producing a negative ratio."""
-    return max(0.0, ratio - FILL_OFFSET)
+def calibrate_fill_ratio(measured_ratio: float) -> float:
+    """Map a measured fill ratio to the physically calibrated fill ratio."""
+    measured_ratio = float(np.clip(measured_ratio, 0.0, 1.0))
+    return float(np.interp(
+        measured_ratio,
+        CALIBRATION_MEASURED_RATIOS,
+        CALIBRATION_ACTUAL_RATIOS,
+    ))
 
 
 def load_config(path: str) -> dict:
@@ -52,7 +66,7 @@ def create_chest_camera(rgbd_cfg: dict, use_rgbd: bool = False):
         from rclpy.node import Node
         from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import CameraInfo, Image
-        from std_msgs.msg import Bool
+        from std_msgs.msg import Bool, Float32MultiArray
         from cv_bridge import CvBridge
         if use_rgbd:
             from rclpy.time import Time
@@ -138,6 +152,9 @@ def create_chest_camera(rgbd_cfg: dict, use_rgbd: bool = False):
             self.pour_done_publisher = self.create_publisher(
                 Bool, "/pour_done", 10
             )
+            self.cup_target_publisher = self.create_publisher(
+                Float32MultiArray, "/cup_target", 10
+            )
             self.get_logger().info(
                 f"Subscribing to chest RGB: {rgbd_cfg.get('color_topic', '/camera_chest/color/image_raw')}"
             )
@@ -145,6 +162,12 @@ def create_chest_camera(rgbd_cfg: dict, use_rgbd: bool = False):
         def publish_pour_done(self, done: bool):
             """Publish the fill-complete state for the next ACT policy."""
             self.pour_done_publisher.publish(Bool(data=done))
+
+        def publish_cup_target(self, u: float, v: float, confidence: float):
+            """Publish normalized cup centre and detection confidence."""
+            msg = Float32MultiArray()
+            msg.data = [float(u), float(v), float(confidence)]
+            self.cup_target_publisher.publish(msg)
 
         @staticmethod
         def _stamp_to_seconds(msg):
@@ -325,6 +348,7 @@ def draw_overlay(
     measurement_mode,
 ):
     output = frame.copy()
+    filled_surface_y = None
 
     if cup is not None:
         x1, y1, x2, y2 = cup.bbox_xyxy
@@ -343,6 +367,11 @@ def draw_overlay(
         overlay = output.copy()
         overlay[filled.mask] = (40, 190, 70)
         output = cv2.addWeighted(output, 0.75, overlay, 0.25, 0)
+        filled_rows = np.flatnonzero(filled.mask.astype(bool).any(axis=1))
+        if filled_rows.size:
+            # The red visual guide should align with the visible top edge of
+            # the green filled_region mask, not the filtered measurement row.
+            filled_surface_y = int(filled_rows[0])
 
     if estimate.valid and estimate.cup_top is not None:
         cv2.line(
@@ -359,11 +388,16 @@ def draw_overlay(
             (255, 0, 0),
             2,
         )
-        if estimate.surface_y is not None:
+        surface_y = (
+            filled_surface_y
+            if filled_surface_y is not None
+            else estimate.surface_y
+        )
+        if surface_y is not None:
             cv2.line(
                 output,
-                (estimate.cup_left, estimate.surface_y),
-                (estimate.cup_right, estimate.surface_y),
+                (estimate.cup_left, surface_y),
+                (estimate.cup_right, surface_y),
                 (0, 0, 255),
                 2,
             )
@@ -631,6 +665,18 @@ def main():
                 cup = find_best(instances, cfg["classes"]["cup"])
                 filled = find_best(instances, cfg["classes"]["filled_region"])
 
+                if chest_node is not None:
+                    if cup is not None and np.any(cup.mask):
+                        ys, xs = np.nonzero(cup.mask)
+                        frame_height, frame_width = frame.shape[:2]
+                        chest_node.publish_cup_target(
+                            float(np.median(xs)) / frame_width,
+                            float(np.median(ys)) / frame_height,
+                            cup.confidence,
+                        )
+                    else:
+                        chest_node.publish_cup_target(-1.0, -1.0, 0.0)
+
                 estimate = None
                 filtered_ratio = None
                 corrected_ratio = None
@@ -665,7 +711,7 @@ def main():
                         )
 
                         if filtered_ratio is not None:
-                            corrected_ratio = apply_fill_offset(filtered_ratio)
+                            corrected_ratio = calibrate_fill_ratio(filtered_ratio)
                             valid_frames += 1
                             peak_fill_ratio = (
                                 corrected_ratio
@@ -758,7 +804,13 @@ def main():
                     "raw_2d_fill_ratio": raw_2d_ratio,
                     "filtered_fill_ratio": filtered_ratio,
                     "corrected_fill_ratio": corrected_ratio,
-                    "fill_offset": FILL_OFFSET,
+                    "fill_offset": (
+                        corrected_ratio - filtered_ratio
+                        if corrected_ratio is not None
+                        and filtered_ratio is not None
+                        else None
+                    ),
+                    "calibration": "piecewise_linear_v1",
                     "peak_fill_ratio": peak_fill_ratio,
                     "target_fill_ratio": target,
                     "enough": enough,

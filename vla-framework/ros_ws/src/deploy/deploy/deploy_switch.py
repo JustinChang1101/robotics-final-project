@@ -8,8 +8,7 @@ from .dit import DiT
 
 from .utils import FPSCounter
 import numpy as np
-from std_msgs.msg import Bool, Int32
-
+from std_msgs.msg import Bool, Float32MultiArray, Int32
 
 def main(args=None):
     rclpy.init(args=args)
@@ -26,10 +25,15 @@ def main(args=None):
         # Override n_action_steps of every ACT model (how many actions of one predicted chunk
         # are executed before re-planning from new images). "none" = keep the model's own value.
         collector.declare_parameter("n_action_steps", "none")
-        # Steps used to blend from the current joints to the model output after a switch/resume.
-        collector.declare_parameter("blend_steps", "25")
-        # Pre-roll before model index 1 (return upright): ramp joint 6 to this value (rad) over
-        # preroll_sec seconds with the other joints held, then start the model. "none" = off.
+        # Steps used to blend from the last command to the model output after a switch/resume.
+        collector.declare_parameter("blend_steps", "40")
+        # Speed limit right after a model switch: max joint change per step in rad (joints 1-6).
+        # 0 = off. Active only for the first blend_steps + max_step_tail steps after a switch.
+        collector.declare_parameter("max_step", 0.0)
+        collector.declare_parameter("max_step_tail", 60)  # extra steps the limit stays on after the blend ends
+        collector.declare_parameter("blend_from_last", True)  # True: blend from last command (jerk fix); False: from current joints (original)
+        # Pre-roll before model index 1: first rotate joint 6 back to an absolute value (rad).
+        # "none" = off.
         collector.declare_parameter("return_j6", "none")
         # Safer alternative: move joint 6 this fraction (0..1) of the way from its current value
         # to joint 6 of standby_pose, so the direction can never be wrong. Takes priority over
@@ -55,7 +59,15 @@ def main(args=None):
         collector.declare_parameter("handover_tol", "0.05")
         collector.declare_parameter("handover_hold", "10")
         collector.declare_parameter("handover_wait", "3.0")  # seconds
-
+        # Cup-centre correction for the pour model (index 0), from /cup_target [u, v, conf].
+        # cup_gain: rad of joint 1 per unit of u error (0 = off; find the sign by testing).
+        collector.declare_parameter("cup_gain", 0.0)
+        collector.declare_parameter("cup_u_ref", 0.5)       # u where the policy pours accurately
+        collector.declare_parameter("cup_max", 0.15)        # max |offset| in rad
+        collector.declare_parameter("cup_min_conf", 0.5)
+        collector.declare_parameter("cup_start_step", 150)  # only after this many steps in model 0
+        collector.declare_parameter("cup_ramp_steps", 30)
+        collector.declare_parameter("cup_lpf", 0.9)         # 0..1, higher = smoother
         policy_type = collector.get_parameter("policy_type").value
         model = collector.get_parameter("model").value
         repo = collector.get_parameter("repo").value
@@ -144,11 +156,15 @@ def main(args=None):
         pour_done_flag = 0.0
         paused = True  # start paused
 
-        # After a model switch or resume, blend from the current joint position to the model output
-        # over BLEND_STEPS steps, so the arm does not jump when the first action is far away. 0 disables it.
+        # After a model switch or resume, blend from the last command (or current joints) to the
+        # model output over BLEND_STEPS steps, so the arm does not jump when the first action is
+        # far away. 0 disables it.
         BLEND_STEPS = int(collector.get_parameter("blend_steps").value)
         blend_left = 0
         blend_start = None
+        last_cmd = None  # last command sent to the arm (7 values)
+        cup_u, cup_conf, cup_t = None, 0.0, 0.0
+        cup_target, cup_offset = 0.0, 0.0
 
         # Pre-roll state (see return_j6 above)
         return_j6_str = collector.get_parameter("return_j6").value
@@ -178,7 +194,9 @@ def main(args=None):
             preroll_from, preroll_t0 = None, None
             policy = policies[idx]
             policy.model.reset()  # clear the old action queue / temporal ensemble buffer
-            blend_left, blend_start = BLEND_STEPS, None
+            blend_left = BLEND_STEPS
+            # automatic switch: start from the last command, the arm lags behind it
+            blend_start = None if (paused or last_cmd is None or not bool(collector.get_parameter("blend_from_last").value)) else last_cmd.copy()
             standby_hits = 0
             handover_hits = 0
             steps_in_model = 0
@@ -228,11 +246,12 @@ def main(args=None):
             collector.get_logger().info("PAUSED")
 
         def pause_cb(msg):
-            nonlocal paused, blend_left, blend_start, return_nav_at
+            nonlocal paused, blend_left, blend_start, return_nav_at, last_cmd
             nonlocal preroll_from, preroll_t0
             if msg.data != paused:
                 paused = msg.data
-                blend_left, blend_start = BLEND_STEPS, None
+                # the arm may have been moved while paused: forget the old last command
+                blend_left, blend_start, last_cmd = BLEND_STEPS, None, None
                 preroll_from, preroll_t0 = None, None  # restart from the current joints
                 if not paused:
                     return_nav_at = None  # resumed by hand: cancel a pending navigation start
@@ -244,10 +263,18 @@ def main(args=None):
         collector.create_subscription(Int32, "/select_model", select_model_cb, 10)
         collector.create_subscription(Bool, "/pause_policy", pause_cb, 10)
 
+        def cup_target_cb(msg):
+            nonlocal cup_u, cup_conf, cup_t
+            if len(msg.data) >= 3:
+                cup_u, cup_conf, cup_t = float(msg.data[0]), float(msg.data[2]), time.monotonic()
+
+        collector.create_subscription(Float32MultiArray, "/cup_target", cup_target_cb, 10)
+
         def control_step():
             nonlocal blend_left, blend_start, standby_hits, handover_hits
             nonlocal paused, steps_in_model, return_nav_at
             nonlocal preroll_active, preroll_from, preroll_t0, preroll_j6_target
+            nonlocal last_cmd, cup_target, cup_offset
             if paused:
                 return
 
@@ -304,10 +331,11 @@ def main(args=None):
                 collector.publish_action(
                     cmd, joint_names=[f"piper_joint{i+1}" for i in range(7)]
                 )
+                last_cmd = cmd.copy()
                 if alpha >= 1.0:
                     preroll_active = False
                     policy.model.reset()
-                    blend_left, blend_start = BLEND_STEPS, None
+                    blend_left, blend_start = BLEND_STEPS, cmd.copy()
                     collector.get_logger().info("pre-roll done, starting model 1")
                 return
 
@@ -397,9 +425,10 @@ def main(args=None):
             if blend_left > 0 and BLEND_STEPS > 0:
                 if blend_start is None:
                     blend_start = np.asarray(joint_state[:7], dtype=np.float32)
+                if blend_left == BLEND_STEPS:  # first blended step: log once
                     diffs = np.abs(arm_action - blend_start)
                     collector.get_logger().info(
-                        f"switch/resume: first action differs from current joints "
+                        f"switch/resume: first action differs from start "
                         f"by max {float(np.max(diffs)):.3f} rad, per joint "
                         f"{np.round(diffs, 2).tolist()}, blending over {BLEND_STEPS} steps"
                     )
@@ -408,9 +437,49 @@ def main(args=None):
                 arm_action = blend_start + (arm_action - blend_start) * alpha
                 blend_left -= 1
 
+            # Cup-centre correction (pour model only), from /cup_target. cup_gain 0 = off.
+            gain = float(collector.get_parameter("cup_gain").value)
+            if gain != 0.0 and current == 0:
+                u_ref = float(collector.get_parameter("cup_u_ref").value)
+                cmax = float(collector.get_parameter("cup_max").value)
+                start = int(collector.get_parameter("cup_start_step").value)
+                ramp_n = max(1, int(collector.get_parameter("cup_ramp_steps").value))
+                lpf = float(collector.get_parameter("cup_lpf").value)
+                fresh = (
+                    cup_u is not None and cup_u >= 0.0
+                    and cup_conf >= float(collector.get_parameter("cup_min_conf").value)
+                    and time.monotonic() - cup_t < 0.5
+                )
+                if steps_in_model >= start and fresh:  # lost detection: hold the last target
+                    ramp = min(1.0, (steps_in_model - start) / ramp_n)
+                    cup_target = float(np.clip(gain * (cup_u - u_ref), -cmax, cmax)) * ramp
+                cup_offset = lpf * cup_offset + (1.0 - lpf) * cup_target
+                arm_action = arm_action.copy()
+                arm_action[0] += cup_offset
+                collector.get_logger().info(
+                    f"cup u={cup_u} offset={cup_offset:+.3f} rad (step {steps_in_model})",
+                    throttle_duration_sec=1.0,
+                )
+            elif current != 0:
+                cup_target, cup_offset = 0.0, 0.0
+
+            # Speed limit only right after a model switch: blend period + max_step_tail extra steps.
+            max_step = float(collector.get_parameter("max_step").value)
+            tail = int(collector.get_parameter("max_step_tail").value)
+            if (
+                max_step > 0.0
+                and last_cmd is not None
+                and steps_in_model < BLEND_STEPS + tail
+            ):
+                arm_action = arm_action.copy()
+                arm_action[:6] = last_cmd[:6] + np.clip(
+                    arm_action[:6] - last_cmd[:6], -max_step, max_step
+                )
+
             collector.publish_action(
                 arm_action, joint_names=[f"piper_joint{i+1}" for i in range(7)]
             )
+            last_cmd = arm_action.copy()
             steps_in_model += 1
             fps_counter.update(rclpy.clock.Clock().now().nanoseconds * 1e-9)
             collector.get_logger().info(f"FPS: {fps_counter.get_fps():.2f}")
