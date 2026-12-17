@@ -16,8 +16,11 @@ def include(package, filename, **args):
 
 def generate_launch_description():
     return LaunchDescription([
-        include("mobile_manipulator_bringup", "bringup.launch.py",
-                arm_controller_type="trajectory"),
+        # bringup 改為單獨啟動，方便排查硬體錯誤：
+        # ros2 launch mobile_manipulator_bringup bringup.launch.py arm_controller_type:=trajectory
         include("mobile_manipulator_perception", "perception.launch.py"),
-        include("mobile_manipulator_navigation", "navigation.launch.py"),
+        include("mobile_manipulator_navigation", "navigation.launch.py", visualize="true"),
+        # 需要 MoveIt 時取消下方註解（visualize 設 "false" 可避免多開一個 RViz 佔效能）
+        # include("mobile_manipulator_moveit_config", "moveit.launch.py",
+        #         visualize="false"),
     ])
