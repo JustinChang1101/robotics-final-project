@@ -2,10 +2,10 @@
   "schema_version": "1.0",
   "source": "voice",
   "language": "en",
-  "transcript": "Ah well, then just give me a few green beans.",
+  "transcript": "OK, Mira, could you please give me a little chocolate beans? Thank you.",
   "status": "extracted",
-  "item": "green beans",
-  "amount": "a few",
+  "item": "chocolate beans",
+  "amount": "a little",
   "amount_ratio": 0.3,
   "clarification": ""
 }
