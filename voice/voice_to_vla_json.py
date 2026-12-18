@@ -16,6 +16,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -184,10 +185,17 @@ The ONLY valid `amount_ratio` values are:
 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8
 
 WHITELISTED PORTION EXPRESSIONS (HIGHEST PRIORITY — ALWAYS ACCEPT THESE):
-These whitelisted expressions override any rule against vague amounts and MUST map to the exact ratios below:
-- Small (0.3): "small", "small portion", "a small portion", "a little", "a few", "少許", "一點點", "小份", "三分滿" -> amount_ratio=0.3
-- Medium (0.5): "medium", "medium portion", "a medium portion", "half", "half full", "some", "半滿", "五分滿", "一半", "中份" -> amount_ratio=0.5
-- Large / Max (0.8): "large", "large portion", "a large portion", "a lot", "八分滿", "大份", "多一點" -> amount_ratio=0.8
+These whitelisted expressions override any rule against vague amounts and MUST map to the exact ratios below.
+CRITICAL RULE: Even when words like "some", "a few", "a little", "a bit", or "a lot" appear naturally as English determiners before an item (e.g., "Give me some red beans", "Bring me a few candies"), you MUST ALWAYS extract them as the valid `amount` and NEVER return `amount=null`!
+- Small (0.3): "small", "small portion", "a small portion", "a little", "a little bit", "just a little", "a bit", "a tiny bit", "a few", "few", "a couple", "a couple of", "少許", "一點點", "一些些", "一點", "少一點", "少量", "小份", "三分滿" -> amount_ratio=0.3
+- Medium (0.5): "medium", "medium portion", "a medium portion", "half", "half full", "half a cup", "some", "半滿", "半杯", "五分滿", "一半", "中份", "一些" -> amount_ratio=0.5
+- Large / Max (0.8): "large", "large portion", "a large portion", "a lot", "a lot of", "lots of", "plenty", "八分滿", "大份", "多一點", "多些", "很多" -> amount_ratio=0.8
+
+EXAMPLES (follow these exact mappings):
+- "Give me some red beans" -> language="en", status="extracted", item="red beans", item_is_granular=true, amount="some", amount_ratio=0.5
+- "Bring me a few chocolate beans" -> language="en", status="extracted", item="chocolate beans", item_is_granular=true, amount="a few", amount_ratio=0.3
+- "I want a lot of corn kernels" -> language="en", status="extracted", item="corn kernels", item_is_granular=true, amount="a lot", amount_ratio=0.8
+- "給我一些紅豆" -> language="zh", status="extracted", item="紅豆", item_is_granular=true, amount="一些", amount_ratio=0.5
 
 EXPLICIT FILL-LEVEL MAPPINGS (0.1 to 0.8 ONLY):
 - English: "10% full" (0.1), "20% full" (0.2), "30% full" (0.3), "40% full" (0.4), "50% full" / "half full" (0.5), "60% full" (0.6), "70% full" (0.7), "80% full" (0.8).
@@ -245,6 +253,89 @@ def validate_fill_ratio(value: Any) -> float | None:
         return None
 
     return float(nearest_integer / Decimal("10"))
+
+
+_FORBIDDEN_AMOUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(90|100)\s*%", re.IGNORECASE),
+    re.compile(r"\b(0\.9|1\.0)\b"),
+    re.compile(r"(?<!half\s)(?<!\d0%\s)\bfull\b", re.IGNORECASE),
+    re.compile(r"九分滿|十分滿|全滿|裝滿"),
+    re.compile(
+        r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+        r"(beans?|candies|candy|kernels?|pieces?|spoons?|spoonfuls?|grams?|g|kg|ml|oz)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"[一二兩三四五六七八九十\d]+\s*(顆|粒|克|公克|公斤|湯匙|匙|毫升)"),
+)
+
+_WHITELIST_AMOUNT_PATTERNS: tuple[tuple[re.Pattern[str], float], ...] = (
+    # Specific multi-character / multi-word phrases first so substrings like "一點"
+    # cannot shadow "多一點" (0.8) or "一點點" (0.3).
+    (re.compile(r"\ba\s+small\s+portion\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\bsmall\s+portion\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\ba\s+little\s+bit\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\bjust\s+a\s+little\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\ba\s+tiny\s+bit\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\ba\s+little\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\ba\s+bit\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\ba\s+few\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\ba\s+couple(\s+of)?\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\ba\s+medium\s+portion\b", re.IGNORECASE), 0.5),
+    (re.compile(r"\bmedium\s+portion\b", re.IGNORECASE), 0.5),
+    (re.compile(r"\bhalf\s+full\b", re.IGNORECASE), 0.5),
+    (re.compile(r"\bhalf\s+a\s+cup\b", re.IGNORECASE), 0.5),
+    (re.compile(r"\ba\s+large\s+portion\b", re.IGNORECASE), 0.8),
+    (re.compile(r"\blarge\s+portion\b", re.IGNORECASE), 0.8),
+    (re.compile(r"\ba\s+lot(\s+of)?\b", re.IGNORECASE), 0.8),
+    (re.compile(r"\blots\s+of\b", re.IGNORECASE), 0.8),
+    (re.compile(r"\bplenty(\s+of)?\b", re.IGNORECASE), 0.8),
+    (re.compile(r"一點點"), 0.3),
+    (re.compile(r"少一點"), 0.3),
+    (re.compile(r"多一點"), 0.8),
+    (re.compile(r"一些些"), 0.3),
+    # Single-word / short phrases
+    (re.compile(r"\bfew\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\bsmall\b", re.IGNORECASE), 0.3),
+    (re.compile(r"少許"), 0.3),
+    (re.compile(r"少量"), 0.3),
+    (re.compile(r"小份"), 0.3),
+    (re.compile(r"三分滿"), 0.3),
+    (re.compile(r"一點"), 0.3),
+    (re.compile(r"\bmedium\b", re.IGNORECASE), 0.5),
+    (re.compile(r"\bhalf\b", re.IGNORECASE), 0.5),
+    (re.compile(r"\bsome\b", re.IGNORECASE), 0.5),
+    (re.compile(r"半滿"), 0.5),
+    (re.compile(r"半杯"), 0.5),
+    (re.compile(r"五分滿"), 0.5),
+    (re.compile(r"一半"), 0.5),
+    (re.compile(r"中份"), 0.5),
+    (re.compile(r"一些"), 0.5),
+    (re.compile(r"\blarge\b", re.IGNORECASE), 0.8),
+    (re.compile(r"八分滿"), 0.8),
+    (re.compile(r"大份"), 0.8),
+    (re.compile(r"多些"), 0.8),
+    (re.compile(r"很多"), 0.8),
+)
+
+
+def extract_whitelisted_amount_fallback(
+    transcript: str,
+) -> tuple[str, float] | None:
+    """Deterministic fallback for spoken portion phrases missed by the LLM."""
+    text = transcript.strip()
+    if not text:
+        return None
+
+    for pattern in _FORBIDDEN_AMOUNT_PATTERNS:
+        if pattern.search(text):
+            return None
+
+    for pattern, ratio in _WHITELIST_AMOUNT_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            return match.group(0), ratio
+
+    return None
 
 
 def compute_rms(samples: np.ndarray) -> float:
@@ -983,6 +1074,12 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
         and bool(raw_amount.strip())
     )
     amount = raw_amount.strip() if valid_amount else None
+
+    if not valid_amount and parsed.get("amount_ratio") is None:
+        fallback = extract_whitelisted_amount_fallback(transcript)
+        if fallback is not None:
+            amount, amount_ratio = fallback
+            valid_amount = True
 
     detected_lang = "en" if parsed.get("language") == "en" else "zh"
 
