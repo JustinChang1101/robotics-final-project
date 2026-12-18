@@ -184,18 +184,24 @@ To prevent spilling while the robot moves, the maximum allowed fill ratio is 0.8
 The ONLY valid `amount_ratio` values are:
 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8
 
-WHITELISTED PORTION EXPRESSIONS (HIGHEST PRIORITY — ALWAYS ACCEPT THESE):
-These whitelisted expressions override any rule against vague amounts and MUST map to the exact ratios below.
-CRITICAL RULE: Even when words like "some", "a few", "a little", "a bit", or "a lot" appear naturally as English determiners before an item (e.g., "Give me some red beans", "Bring me a few candies"), you MUST ALWAYS extract them as the valid `amount` and NEVER return `amount=null`!
-- Small (0.3): "small", "small portion", "a small portion", "a little", "a little bit", "just a little", "a bit", "a tiny bit", "a few", "few", "a couple", "a couple of", "少許", "一點點", "一些些", "一點", "少一點", "少量", "小份", "三分滿" -> amount_ratio=0.3
-- Medium (0.5): "medium", "medium portion", "a medium portion", "half", "half full", "half a cup", "some", "半滿", "半杯", "五分滿", "一半", "中份", "一些" -> amount_ratio=0.5
+PORTION EXPRESSIONS:
+Use an explicit fill level, count, weight or volume first, even if a portion word
+also occurs. Apply the rejection rules below to that explicit quantity.
+Otherwise match the whole quantity phrase, case-insensitively, even in short
+requests and even when words like "some", "a few", "a little", "a bit", or
+"a lot" appear naturally as English determiners before an item. These are valid
+quantities, including when the item is missing or invalid.
+- Small (0.3): "some", "a little", "a littlle" (typo), "a little bit", "just a little", "a bit", "a tiny bit", "a few", "few", "a couple", "a couple of", "small", "small portion", "a small portion", "一點", "一點點", "一些", "一些些", "少一點", "少許", "少量", "小份", "三分滿" -> amount_ratio=0.3
+- Medium (0.5): "medium", "medium portion", "a medium portion", "half", "half full", "half a cup", "半滿", "半杯", "五分滿", "一半", "中份" -> amount_ratio=0.5
 - Large / Max (0.8): "large", "large portion", "a large portion", "a lot", "a lot of", "lots of", "plenty", "八分滿", "大份", "多一點", "多些", "很多" -> amount_ratio=0.8
 
-EXAMPLES (follow these exact mappings):
-- "Give me some red beans" -> language="en", status="extracted", item="red beans", item_is_granular=true, amount="some", amount_ratio=0.5
-- "Bring me a few chocolate beans" -> language="en", status="extracted", item="chocolate beans", item_is_granular=true, amount="a few", amount_ratio=0.3
-- "I want a lot of corn kernels" -> language="en", status="extracted", item="corn kernels", item_is_granular=true, amount="a lot", amount_ratio=0.8
-- "給我一些紅豆" -> language="zh", status="extracted", item="紅豆", item_is_granular=true, amount="一些", amount_ratio=0.5
+Examples:
+- "some rice", "a littlle sugar", "一點紅豆", "綠豆，一點點", "幫我拿一些些紅豆" -> amount_ratio=0.3.
+- "Bring me a few chocolate beans" -> amount="a few", amount_ratio=0.3, status="extracted".
+- "some water" -> item=null, amount="some", amount_ratio=0.3, status="needs_clarification".
+- "多一點米" -> amount="多一點", amount_ratio=0.8. Never match "一點" inside "多一點".
+- "some rice, 60% full" -> amount="60% full", amount_ratio=0.6.
+- "some rice, 90% full" -> amount=null, amount_ratio=null.
 
 EXPLICIT FILL-LEVEL MAPPINGS (0.1 to 0.8 ONLY):
 - English: "10% full" (0.1), "20% full" (0.2), "30% full" (0.3), "40% full" (0.4), "50% full" / "half full" (0.5), "60% full" (0.6), "70% full" (0.7), "80% full" (0.8).
@@ -228,6 +234,32 @@ Generate `clarification` STRICTLY in the detected `language`:
   - Amount invalid or > 0.8: "請提供合理的份量，為避免灑出最高只到八分滿，例如小份、半滿或八分滿（範圍為 0.1 至 0.8）。"
   - Both invalid: "請提供固體顆粒狀的物品（例如紅豆或小糖果）以及八分滿以內的份量（例如小份、半滿或八分滿）。"
 """
+
+
+SMALL_AMOUNTS = {
+    "some", "a little", "a littlle", "a little bit", "just a little",
+    "a bit", "a tiny bit", "a few", "few", "a couple", "a couple of",
+    "一點", "一點點", "一些", "一些些", "少一點", "少許", "少量",
+}
+
+
+def small_amount_phrase(transcript: str, item: str | None, amount: Any) -> str | None:
+    """If the model omitted the amount, accept only a simple request with no extra quantity."""
+    if isinstance(amount, str) and amount.strip():
+        phrase = amount.strip()
+    else:
+        phrase = transcript.strip(" \t\n.,!?，。！？")
+        phrase = re.sub(
+            r"^(?:MIRA[，, ]*)?(?:(?:請)?(?:幫我拿|給我|我要)|(?:please )?(?:bring me |give me |I want ))?",
+            "", phrase, flags=re.IGNORECASE,
+        )
+        if item:
+            name = re.escape(item)
+            phrase = re.sub(
+                rf"^{name}[，, ]*|[，, ]*的?{name}$", "", phrase,
+                count=1, flags=re.IGNORECASE,
+            ).strip()
+    return phrase if " ".join(phrase.casefold().split()) in SMALL_AMOUNTS else None
 
 
 def validate_fill_ratio(value: Any) -> float | None:
@@ -270,12 +302,13 @@ _FORBIDDEN_AMOUNT_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _WHITELIST_AMOUNT_PATTERNS: tuple[tuple[re.Pattern[str], float], ...] = (
     # Specific multi-character / multi-word phrases first so substrings like "一點"
-    # cannot shadow "多一點" (0.8) or "一點點" (0.3).
+    # cannot shadow "多一點" (0.8) or "一點點" (0.3), and "一些些" precedes "一些".
     (re.compile(r"\ba\s+small\s+portion\b", re.IGNORECASE), 0.3),
     (re.compile(r"\bsmall\s+portion\b", re.IGNORECASE), 0.3),
     (re.compile(r"\ba\s+little\s+bit\b", re.IGNORECASE), 0.3),
     (re.compile(r"\bjust\s+a\s+little\b", re.IGNORECASE), 0.3),
     (re.compile(r"\ba\s+tiny\s+bit\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\ba\s+littlle\b", re.IGNORECASE), 0.3),
     (re.compile(r"\ba\s+little\b", re.IGNORECASE), 0.3),
     (re.compile(r"\ba\s+bit\b", re.IGNORECASE), 0.3),
     (re.compile(r"\ba\s+few\b", re.IGNORECASE), 0.3),
@@ -295,21 +328,21 @@ _WHITELIST_AMOUNT_PATTERNS: tuple[tuple[re.Pattern[str], float], ...] = (
     (re.compile(r"一些些"), 0.3),
     # Single-word / short phrases
     (re.compile(r"\bfew\b", re.IGNORECASE), 0.3),
+    (re.compile(r"\bsome\b", re.IGNORECASE), 0.3),
     (re.compile(r"\bsmall\b", re.IGNORECASE), 0.3),
     (re.compile(r"少許"), 0.3),
     (re.compile(r"少量"), 0.3),
     (re.compile(r"小份"), 0.3),
     (re.compile(r"三分滿"), 0.3),
     (re.compile(r"一點"), 0.3),
+    (re.compile(r"一些"), 0.3),
     (re.compile(r"\bmedium\b", re.IGNORECASE), 0.5),
     (re.compile(r"\bhalf\b", re.IGNORECASE), 0.5),
-    (re.compile(r"\bsome\b", re.IGNORECASE), 0.5),
     (re.compile(r"半滿"), 0.5),
     (re.compile(r"半杯"), 0.5),
     (re.compile(r"五分滿"), 0.5),
     (re.compile(r"一半"), 0.5),
     (re.compile(r"中份"), 0.5),
-    (re.compile(r"一些"), 0.5),
     (re.compile(r"\blarge\b", re.IGNORECASE), 0.8),
     (re.compile(r"八分滿"), 0.8),
     (re.compile(r"大份"), 0.8),
@@ -1068,6 +1101,10 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
     # Validate the ratio in Python. Do not trust the model's status.
     amount_ratio = validate_fill_ratio(parsed.get("amount_ratio"))
     raw_amount = parsed.get("amount")
+    small = small_amount_phrase(transcript, item, raw_amount)
+    if small is not None and (amount_ratio is not None or parsed.get("amount_ratio") is None):
+        raw_amount = small
+        amount_ratio = 0.3
     valid_amount = (
         amount_ratio is not None
         and isinstance(raw_amount, str)
