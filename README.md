@@ -161,19 +161,36 @@ ACT / VLA 模型跑在另一台名為 **`proart`** 的電腦上，請另開終�
 # 1. SSH 連線到 proart 電腦
 ssh <user>@<proart_ip_or_host>
 
-# 2. 切換到 proart 上的 ROS 2 工作區並載入環境（請替換為 proart 實際工作區路徑）
-cd <proart的ROS工作區路徑>
-source install/setup.bash
-export ROS_DOMAIN_ID=1
+# 2. 切換到 proart 上的 ROS 2 工作區並載入環境
+cd ~/Documents/vla-framework/
+source ~/Documents/vla-framework/ros_ws/install/setup.bash && export ROS_DOMAIN_ID=1
+或直接 pixi shell 進vla
 
 # 3. 啟動 deploy_switch.launch.py（一次載入 4 個模型並於同程序內依序切換）
 ros2 launch deploy deploy_switch.launch.py \
-  model:=advanced-control/act_piper_pour_rice_pour            repo:=advanced-control/piper_pour_rice_pour \
-  model2:=advanced-control/act_piper_pour_rice_return         repo2:=advanced-control/piper_pour_rice_return \
-  model3:=advanced-control/act_piper_pick_sinkcup_1208        repo3:=advanced-control/piper_pick_sinkcup_1208 \
-  model4:=advanced-control/act_piper_give_cup_different_env   repo4:=advanced-control/piper_give_cup_merged_living_room \
-  standby_pose:="-0.26,2.02,-0.43,-0.02,-0.94,-0.07" standby_tol:=0.05 \
-  handover_pose:="0,0,0,0,0,0" handover_tol:=0.05 handover_wait:=3.0
+model:=advanced-control/act_piper_pour_rice_pour_merged      repo:=advanced-control/piper_pour_rice_pour_merged \
+model2:=advanced-control/act_piper_pour_rice_return_merged    repo2:=advanced-control/piper_pour_rice_return_merged \
+model3:=advanced-control/act_piper_pick_sinkcup_160   repo3:=advanced-control/piper_pick_sinkcup_160 \
+model4:=advanced-control/act_piper_give_cup_different_env      repo4:=advanced-control/piper_give_cup_merged_living_room 
+
+# 其他手動輔助
+# 1. 開始（跑第 1 個模型：倒）
+ros2 topic pub -1 -w 1 /pause_policy std_msgs/msg/Bool "{data: false}"
+
+# 2. 倒完，切到第 2 個模型（回正）
+ros2 topic pub -1 -w 1 /pour_done std_msgs/msg/Bool "{data: true}"
+
+# 3. 回到待命姿勢後自動切到第 3 個模型，不用發
+
+# 4. 回到全 0 姿勢後自動暫停，3 秒後發 /return_navigation，不用發
+#    可以另開終端機看有沒有發出：
+ros2 topic echo /return_navigation
+
+# 5. 回到起點、人坐好了，手動發，切到第 4 個模型（遞杯子）
+ros2 topic pub -1 -w 1 /handover_start std_msgs/msg/Bool "{data: true}"
+
+# 可手動切換模型
+ros2 topic pub -1 -w 1 /select_model std_msgs/msg/Int32 "{data: 2}"
 ```
 
 看到下面這行代表 4 個模型載入完成，此時**手臂處於暫停狀態**，等待 MIRA 抵達工作桌後發布 `/pause_policy = False` 才會開始動作：

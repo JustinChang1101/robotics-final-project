@@ -10,7 +10,7 @@ def main():
     # Dataset labels must use the class IDs in datasets/data.yaml:
     # 0 = cup, 1 = filled_region
     model.train(
-        data="/home/robot/robotics-final-project/fill_level_estimation/datasets/v2/data.yaml",
+        data="/home/robot/robotics-final-project/fill_level_estimation/datasets/v3/data.yaml",
         epochs=50,
         imgsz=640,
         batch=2,
