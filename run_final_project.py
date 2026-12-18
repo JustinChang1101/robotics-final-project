@@ -7,6 +7,7 @@ MIRA 期末專題整合主程式 (~/robotics-final-project/run_final_project.py)
 - MIRA 主機 (本程式)：
   1. 語音互動辨識需求與目標液位 (voice/voice_interaction.py)
   2. 導航前往工作桌 (navigation/nav_to_goal.py -> pickup_station)
+  2.5. 確認桌上的 source 是不是使用者要的 (vision/vlm_check.py)
   3. 抵達桌子後：啟動視覺液位估測 (fill_level_estimation/main.py) 並發布 /pause_policy = True
   4. 監控 /pour_done 與 /return_navigation（前三個 ACT 模型由另一台電腦的 deploy_switch.py 自動切換）
   5. 收到 /return_navigation = True 後，導航返回使用者位置 (handover_zone)
@@ -16,6 +17,7 @@ MIRA 期末專題整合主程式 (~/robotics-final-project/run_final_project.py)
 """
 
 import argparse
+import base64
 import json
 import os
 import signal
@@ -30,9 +32,12 @@ if os.environ.get("ROS_DOMAIN_ID") != "1":
     print(f"[環境設定] 偵測到 ROS_DOMAIN_ID={os.environ.get('ROS_DOMAIN_ID')!r}，自動設定為 '1' 以對齊另一台電腦。")
     os.environ["ROS_DOMAIN_ID"] = "1"
 
+import cv2
+import numpy as np
 import rclpy
 from rclpy.node import Node
-from sensor_msgs.msg import JointState
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CompressedImage, Image, JointState
 from std_msgs.msg import Bool
 from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 
@@ -75,6 +80,11 @@ CONFIG = {
     "GRIPPER_JOINT": "piper_joint7",
     "GRIPPER_OPEN_THRESH": 0.025,   # 大於此值視為夾爪已張開 (使用者已接走杯子)
     "STILL_DELTA_THRESH": 0.015,    # 連續取樣間最大關節變化量小於此弧度視為靜止
+    # 階段 2.5：用 VLM 確認桌上的 source 是不是使用者要的
+    "SOURCE_CHECK_ENABLED": True,
+    "SOURCE_CHECK_ON_ERROR": "continue",  # 沒抓到畫面或網路錯誤時："continue" 放行，"stop" 視為不通過
+    "CHEST_IMAGE_TOPIC": "/camera_chest/color/image_raw/decoded",
+    "VLM_MODEL": "gpt-4o-mini",
 }
 # ==============================================================================
 
@@ -190,6 +200,51 @@ class MiraOrchestratorNode(Node):
         gripper = self.latest_joints[CONFIG["GRIPPER_JOINT"]]
         return arm, gripper
 
+    def grab_chest_jpeg(self, timeout: float = 5.0) -> bytes | None:
+        """抓一張胸前相機影像並轉成 JPEG bytes；找不到 topic 或逾時回傳 None"""
+        topic, msg_type = CONFIG["CHEST_IMAGE_TOPIC"], None
+        for name, types in self.get_topic_names_and_types():
+            if (topic and name == topic) or (topic is None and "chest" in name):
+                if "sensor_msgs/msg/CompressedImage" in types:
+                    topic, msg_type = name, CompressedImage
+                    break
+                if "sensor_msgs/msg/Image" in types:
+                    topic, msg_type = name, Image
+                    break
+        if msg_type is None:
+            print("[階段 2.5] 找不到胸前相機的影像 topic")
+            return None
+        print(f"[階段 2.5] 使用相機 topic: {topic} ({msg_type.__name__})")
+
+        frames: list = []
+        sub = self.create_subscription(msg_type, topic, frames.append, qos_profile_sensor_data)
+        end_t = time.time() + timeout
+        while rclpy.ok() and not frames and time.time() < end_t:
+            rclpy.spin_once(self, timeout_sec=0.05)
+        self.destroy_subscription(sub)
+        if not frames:
+            print("[階段 2.5] 逾時，沒有收到影像")
+            return None
+
+        msg = frames[0]
+        if msg_type is CompressedImage:
+            img = cv2.imdecode(np.frombuffer(bytes(msg.data), np.uint8), cv2.IMREAD_COLOR)
+        else:
+            ch = {"rgb8": 3, "bgr8": 3, "mono8": 1}.get(msg.encoding)
+            if ch is None:
+                print(f"[階段 2.5] 不支援的影像編碼: {msg.encoding}")
+                return None
+            img = np.frombuffer(bytes(msg.data), np.uint8).reshape(msg.height, msg.step)
+            img = img[:, : msg.width * ch]
+            if ch == 3:
+                img = img.reshape(msg.height, msg.width, 3)
+                if msg.encoding == "rgb8":
+                    img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+        if img is None:
+            return None
+        ok, buf = cv2.imencode(".jpg", img)
+        return buf.tobytes() if ok else None
+
     def wait_for_handover_completion(self) -> bool:
         """
         監控第四個 ACT（遞杯給使用者）是否完成：
@@ -270,6 +325,46 @@ def pause_if_requested(step_mode: bool, next_step_desc: str):
     if step_mode:
         input(f"\n>>> [單步確認模式] 按下 Enter 鍵開始執行：{next_step_desc} ...")
 
+def check_source_matches(node, item: str) -> bool:
+    """用 VLM 判斷桌上的 source 容器是否為使用者要的 item。True = 通過"""
+    on_error = CONFIG["SOURCE_CHECK_ON_ERROR"] == "continue" # continue : 錯誤不會有其他動作繼續執行 或 stop : 錯誤就停止任務
+    try:
+        jpeg = node.grab_chest_jpeg()
+        if jpeg is None:
+            print(f"[階段 2.5] 沒有取得影像，依設定處理 (通過={on_error})")
+            return on_error
+        (ROOT_DIR / "last_source_check.jpg").write_bytes(jpeg)  # 留檔，看 VLM 看到什麼
+
+        from openai import OpenAI
+
+        prompt = (
+            f'The user asked for "{item}". The image is from a robot standing at a table. '
+            "There are two similar transparent measuring cups with black handles. "
+            "The SOURCE cup is the larger one, and its black handle points to the right. "
+            "The other cup is smaller, its black handle points to the left, and it is only "
+            "the receiving cup: ignore it completely. "
+            f"Look only at the SOURCE cup. Does it contain {item}? "
+            "Answer with exactly one word: yes or no."
+        )
+        b64 = base64.b64encode(jpeg).decode()
+        resp = OpenAI(timeout=15.0, max_retries=1).chat.completions.create(
+            model=CONFIG["VLM_MODEL"],
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    ],
+                }
+            ],
+        )
+        answer = (resp.choices[0].message.content or "").strip().lower()
+        print(f"[階段 2.5] VLM 回答: {answer!r} (item={item!r})")
+        return answer.startswith("yes")
+    except Exception as exc:
+        print(f"[階段 2.5] 檢查發生錯誤：{exc} (依設定處理，通過={on_error})")
+        return on_error
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="MIRA 期末專題整合控制主程式 (搭配 deploy_switch.py)")
@@ -356,6 +451,25 @@ def main() -> int:
                 print("[警告] 低速靠近未回傳 SUCCEEDED，請確認車身與桌子距離是否安全。")
 
         print("[階段 2 完成] 已就定位於工作桌前！")
+
+        # ======================================================================
+        # 階段 2.5：確認桌上的 source 是使用者要的，不是就回去告知使用者
+        # ======================================================================
+        if CONFIG["SOURCE_CHECK_ENABLED"]:
+            print("\n[階段 2.5] 用 VLM 確認桌上的材料是否為使用者要的...")
+            if not check_source_matches(node, item):
+                print("[階段 2.5] 桌上的不是使用者要的，前往告知使用者，任務終止。")
+                navigate_to_waypoint(navigator, CONFIG["HANDOVER_WAYPOINT"])
+                if user_lang == "zh":
+                    speak(f"抱歉，桌上的不是您要的{item}，請確認後再試一次。", lang="zh")
+                else:
+                    speak(
+                        f"Sorry, the container on the table is not the {item} you asked for. "
+                        "Please check and try again.",
+                        lang="en",
+                    )
+                return 1
+            print("[階段 2.5 完成] 桌上的材料正確，繼續執行。")
 
         # ======================================================================
         # 階段 3：啟動視覺液位監控 & 發布 /pause_policy=True 觸發前三階段 ACT

@@ -20,7 +20,7 @@ COMMAND_JSON_PATH = SCRIPT_DIR / "command.json"
 
 # 自動偵測目前是否為 Windows 系統
 IS_WINDOWS = platform.system() == "Windows"
-MIC_DEVICE = "1" if IS_WINDOWS else "0"  # 把1換成你自己筆電的麥克風編號，36是MIRA的麥克風編號，請用 arecord -l 查詢
+MIC_DEVICE = "1" if IS_WINDOWS else "37"  # 把1換成你自己筆電的麥克風編號，36是MIRA的麥克風編號，請用 arecord -l 查詢
 PLAY_CMD = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"] if IS_WINDOWS else ["paplay"]
 
 # 語音持續聆聽與自動結束偵測參數
