@@ -62,8 +62,8 @@ CONFIG = {
     # 導航站點設定 (對應 navigation/waypoints.yaml)
     "PICKUP_WAYPOINT": "pickup_station",
     "PICKUP_APPROACH_DIST": 0.40,   # 到達桌子點後往前直線靠近距離 (公尺)
-    "HANDOVER_WAYPOINT": "handover_zone",
-    "HANDOVER_APPROACH_DIST": 0.00, # 到達使用者點後不再額外前衝，避免撞到人
+    "HANDOVER_WAYPOINT": "bed",  # 床邊
+    "HANDOVER_APPROACH_DIST": 0.00,
 
     # 視覺液位估測設定 (fill_level_estimation/main.py)
     "FILL_WARMUP_SEC": 2.0,         # 啟動 YOLO 視覺後等待幾秒再發 /pause_policy=True，確保相機已開始收圖
@@ -427,6 +427,27 @@ def main() -> int:
             f"[階段 1 完成] 目標物品='{item}', 份量='{amount}' "
             f"(目標液位比例={target_ratio:.2f}, 語言='{user_lang}')"
         )
+        LOCATION_TO_WAYPOINT = {
+            "bed": "bed", "room": "bed", "bedroom": "bed",
+            "床": "bed", "床邊": "bed", "房間": "bed",
+            "sofa": "sofa", "couch": "sofa", "living_room": "sofa", "living room": "sofa",
+            "沙發": "sofa", "客廳": "sofa",
+            "desk": "desk", "workspace": "desk", "work space": "desk",
+            "書桌": "desk", "工作空間": "desk",
+        }
+        LOCATION_NAME_ZH = {"bed": "床邊", "sofa": "沙發", "desk": "書桌"}
+
+        raw_loc = str(voice_data.get("location") or "").strip().lower()
+        target_waypoint = LOCATION_TO_WAYPOINT.get(raw_loc)
+
+        if target_waypoint and not args.skip_voice:
+            if user_lang == "zh":
+                speak(f"好的，完成後會送到{LOCATION_NAME_ZH[target_waypoint]}。", lang="zh")
+            else:
+                speak(f"Okay, I will bring it to the {target_waypoint}.", lang="en")
+        else:
+            target_waypoint = CONFIG["HANDOVER_WAYPOINT"]
+            print(f"[地點] 未辨識到地點 ('{raw_loc}')，預設導航至 '{target_waypoint}'")
 
         # ======================================================================
         # 階段 2：導航前往工作桌 (Navigation -> pickup_station)
@@ -459,7 +480,7 @@ def main() -> int:
             print("\n[階段 2.5] 用 VLM 確認桌上的材料是否為使用者要的...")
             if not check_source_matches(node, item):
                 print("[階段 2.5] 桌上的不是使用者要的，前往告知使用者，任務終止。")
-                navigate_to_waypoint(navigator, CONFIG["HANDOVER_WAYPOINT"])
+                navigate_to_waypoint(navigator, target_waypoint)
                 if user_lang == "zh":
                     speak(f"抱歉，桌上的不是您要的{item}，請確認後再試一次。", lang="zh")
                 else:
@@ -560,12 +581,12 @@ def main() -> int:
         # ======================================================================
         # 階段 4：導航返回使用者位置 (Navigation -> handover_zone)
         # ======================================================================
-        pause_if_requested(args.step_by_step, f"階段 4：導航返回使用者處 ({CONFIG['HANDOVER_WAYPOINT']})")
+        pause_if_requested(args.step_by_step, f"階段 4：導航返回使用者處 ({target_waypoint})")
         print("\n" + "=" * 68)
-        print(f"[階段 4/5] 正在導航返回使用者位置 ({CONFIG['HANDOVER_WAYPOINT']})...")
+        print(f"[階段 4/5] 正在導航返回使用者位置 ({target_waypoint})...")
         print("=" * 68)
 
-        if not navigate_to_waypoint(navigator, CONFIG["HANDOVER_WAYPOINT"]):
+        if not navigate_to_waypoint(navigator, target_waypoint):
             print("[錯誤] 返回使用者位置導航失敗，任務終止！")
             return 1
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Record one MIRA request and extract a granular item and container fill level.
+"""Record one MIRA request and extract an item, fill level and delivery location.
 
 Default pipeline:
     microphone -> WAV -> OpenAI transcription -> structured extraction -> JSON
 
 Development options:
-    --text "幫我拿八分滿的紅豆"
+    --text "幫我拿八分滿的紅豆到客廳"
     --audio command.wav
 """
 
@@ -69,6 +69,65 @@ AMOUNT_CLARIFICATION_EN = (
     "Please specify a valid fill level up to 80% full (to prevent spilling), "
     "such as a small portion, half full, or 80% full (range 0.1 to 0.8)."
 )
+LOCATION_CLARIFICATION_ZH = "請問要送到床邊、沙發，還是書桌？"
+LOCATION_CLARIFICATION_EN = "Where should I bring it? To the bed, the sofa, or the desk?"
+
+DEFAULT_LOCATION = "bed"  # 僅在完全沒提到地點時使用
+
+# Keep navigation IDs fixed. Add new spoken aliases here, including STT variants.
+LOCATION_ALIASES = {
+    "bed": (
+        "bed", "bedroom", "bed room", "bedside", "bed side", "nightstand",
+        "sleeping room", "mattress", "臥室", "卧室", "寢室", "寝室", "睡房", "床",
+        "床邊", "床边", "床上", "床旁", "病床",
+    ),
+    "sofa": (
+        "sofa", "couch", "living room", "livingroom", "lounge", "sitting room",
+        "family room", "tv room", "settee", "loveseat", "客廳", "客厅", "沙發",
+        "沙发", "起居室",
+    ),
+    "desk": (
+        "desk", "study room", "studying room", "studyroom", "studyingroom",
+        "study", "reading room", "office", "home office", "computer desk",
+        "work room", "workroom", "workstation", "study table", "writing table",
+        "computer table", "work table", "書房", "书房", "書桌", "书桌", "讀書室",
+        "读书室", "辦公室", "办公室", "辦公桌", "办公桌", "電腦桌", "电脑桌",
+        "工作桌", "工作室",
+    ),
+}
+
+
+def _location_text(text: str) -> str:
+    return re.sub(r"[\s‐‑–—-]+", " ", text.casefold()).strip(" .,!?，。！？")
+
+
+def _location_matches(transcript: str) -> set[str]:
+    """Keep zero matches distinct from conflicting destinations."""
+    text = _location_text(transcript)
+    matches: set[str] = set()
+    for location, aliases in LOCATION_ALIASES.items():
+        for alias in aliases:
+            # ASCII boundaries also match mixed phrases such as "送到desk旁".
+            if alias == "study":
+                # In "I study in the living room", study is a verb.
+                found = text == "study" or re.search(r"\b(?:the|my|our|your) study\b", text)
+            elif alias == "床":
+                found = re.search(r"(?<!起)床", text)
+            elif alias.isascii():
+                found = re.search(rf"(?<![a-z0-9_]){re.escape(alias)}(?![a-z0-9_])", text)
+            else:
+                found = alias in text
+            if found:
+                matches.add(location)
+                break
+    return matches
+
+
+def extract_location(transcript: str) -> str | None:
+    """Return a single supported destination. Never pick by dictionary order."""
+    matches = _location_matches(transcript)
+    return matches.pop() if len(matches) == 1 else None
+
 
 def play_beep(is_start: bool = True, fs: int = 44100):
     """產生帶自然餘韻的雙音提示聲（開始：叮咚；結束：咚叮）"""
@@ -98,7 +157,7 @@ def play_beep(is_start: bool = True, fs: int = 44100):
     sd.play(chime, samplerate=fs, blocking=True)
 
 def make_parser_schema() -> dict[str, Any]:
-    """Strict JSON schema for item classification and fill-level extraction."""
+    """Strict JSON schema for the item, fill level and navigation destination."""
     nullable_string = {
         "anyOf": [
             {"type": "string"},
@@ -128,6 +187,13 @@ def make_parser_schema() -> dict[str, Any]:
             "item_is_granular": {"type": "boolean"},
             "amount": nullable_string,
             "amount_ratio": nullable_number,
+            "location_mentioned": {"type": "boolean"},
+            "location": {
+                "anyOf": [
+                    {"type": "string", "enum": list(LOCATION_ALIASES)},
+                    {"type": "null"},
+                ]
+            },
             "clarification": {"type": "string"},
         },
         "required": [
@@ -137,14 +203,15 @@ def make_parser_schema() -> dict[str, Any]:
             "item_is_granular",
             "amount",
             "amount_ratio",
+            "location_mentioned",
+            "location",
             "clarification",
         ],
     }
 
 
 SYSTEM_PROMPT = """
-You are an item-and-fill-level extraction assistant for a mobile manipulator robot.
-Extract the requested item and container fill level from the user's transcript.
+Extract the requested item, container fill level and delivery location for MIRA.
 Do not issue or infer any robot action.
 
 ==================================================
@@ -153,9 +220,8 @@ Do not issue or infer any robot action.
 
 1. Detect the primary language of the user's transcript: "en" (English) or "zh" (Traditional Chinese).
 2. Output `"language"` as the VERY FIRST field in the JSON response.
-3. Every text field (`item`, `amount`, `clarification`) MUST be strictly in that detected language:
-   - If `language` is "en": ALL text fields MUST be in English ONLY. Never output Chinese characters.
-   - If `language` is "zh": ALL text fields MUST be in Traditional Chinese ONLY. Never output English words (unless spoken as a proper noun).
+3. Write `item`, `amount` and `clarification` only in that language (Traditional Chinese for "zh").
+4. The machine-readable `location` is always "bed", "sofa", "desk" or null, even in Chinese.
 
 ==================================================
 1. ITEM VALIDATION (PHYSICAL CRITERIA, NO EXHAUSTIVE LIST NEEDED)
@@ -163,6 +229,12 @@ Do not issue or infer any robot action.
 
 Accept ANY discrete, solid, loose granular or small-piece item (roughly 2 mm to 3 cm in size) that can reasonably be scooped or poured into a cup/bowl without sticking or dusting.
 - Examples include (but are NOT limited to): beans, grains, seeds, nuts, corn kernels, small candies, chocolate beans, small marshmallows, cereal, ice cubes, small building blocks, or small beads.
+- For this robot, "rice" by itself always means loose, uncooked rice grains.
+  Set item="rice" and item_is_granular=true for English requests for rice,
+  even if the amount is missing or invalid. Never assume plain rice is sticky
+  cooked food. In Chinese accept 米, 白米, 生米, 大米 and 米粒 as loose grains.
+  Rice milk, rice flour, rice porridge, and explicitly cooked or sticky rice
+  are not loose grains. Never extract a negated or incidental mention of rice.
 - Disambiguation rule for sugar/candy: Treat general terms like "sugar", "candy", "糖", or "糖果" as valid small granular candies/sugar pieces (`item_is_granular=true`), UNLESS the user explicitly specifies fine powder ("powdered sugar", "flour", "糖粉", "麵粉") or liquid ("syrup", "糖漿").
 
 Reject items that are:
@@ -196,8 +268,10 @@ quantities, including when the item is missing or invalid.
 - Large / Max (0.8): "large", "large portion", "a large portion", "a lot", "a lot of", "lots of", "plenty", "八分滿", "大份", "多一點", "多些", "很多" -> amount_ratio=0.8
 
 Examples:
+- "Please bring me half a cup of rice." -> item="rice", item_is_granular=true, amount="half a cup", amount_ratio=0.5, location_mentioned=false, location=null.
+- "Rice, please." -> item="rice", item_is_granular=true, amount=null, amount_ratio=null. Ask only for the portion.
 - "some rice", "a littlle sugar", "一點紅豆", "綠豆，一點點", "幫我拿一些些紅豆" -> amount_ratio=0.3.
-- "Bring me a few chocolate beans" -> amount="a few", amount_ratio=0.3, status="extracted".
+- "Bring me a few chocolate beans to the sofa" -> amount="a few", amount_ratio=0.3, location="sofa", status="extracted".
 - "some water" -> item=null, amount="some", amount_ratio=0.3, status="needs_clarification".
 - "多一點米" -> amount="多一點", amount_ratio=0.8. Never match "一點" inside "多一點".
 - "some rice, 60% full" -> amount="60% full", amount_ratio=0.6.
@@ -216,24 +290,82 @@ REJECT THESE AMOUNTS (set `amount=null`, `amount_ratio=null`):
 For a valid amount: preserve the user's concise phrase in `amount` (matching `language`) and set `amount_ratio` as a float.
 
 ==================================================
-3. OUTPUT STATUS & LANGUAGE-MATCHED CLARIFICATION
+3. DELIVERY LOCATION
 ==================================================
 
-Return `status="extracted"` ONLY when BOTH `item_is_granular=true` and `amount_ratio` is valid (0.1 to 0.8).
+Use the spoken destination or the speaker's current location for a "bring me" request.
+A location can appear anywhere in the transcript, including a separate sentence
+or a short reply. Map room names and furniture to these navigation IDs:
+""" + "\n".join(
+    f"- {key}: {', '.join(aliases)}" for key, aliases in LOCATION_ALIASES.items()
+) + """
+Examples: "I'm lying on the bed" -> bed, "in the living room" -> sofa,
+"studying room" -> desk, "送到客廳" -> sofa, "我在書房" -> desk.
+Set location_mentioned=false and location=null ONLY when no place was mentioned,
+as in "Bring me half a cup of rice" or "幫我拿半杯紅豆". The application supplies
+the default destination. Do not invent a location yourself.
+Set location_mentioned=true whenever a place is mentioned, even if unsupported,
+negated, source-only or ambiguous. For those cases set location=null.
+Never infer a place from the item or activity. "I study", "我剛起床", "from the desk",
+"not the bedroom", "bed or sofa" and "kitchen" alone do not specify a destination.
+Do not include a place in the item or quantity. Preserve a valid location even if
+the item or quantity is missing.
+
+==================================================
+4. OUTPUT STATUS & LANGUAGE-MATCHED CLARIFICATION
+==================================================
+
+Return `status="extracted"` ONLY for a valid granular item, valid ratio (0.1 to 0.8)
+and either a single valid location or no place mentioned (default applies).
 Otherwise return `status="needs_clarification"`, keeping whichever field is valid and setting invalid fields to `null`.
 
 Generate `clarification` STRICTLY in the detected `language`:
 
 - When `language` == "en" (English ONLY):
+  - Place mentioned but unresolved: "Where should I bring it? To the bed, the sofa, or the desk?"
   - Item invalid only: "Please specify a solid granular item, such as red beans, corn kernels, chocolate beans, or small candies."
   - Amount invalid or > 0.8: "Please specify a valid fill level up to 80% full (to prevent spilling), such as a small portion, half full, or 80% full."
   - Both invalid: "Please specify a solid granular item (such as red beans or chocolate beans) and a fill level up to 80% full (such as a small portion or half full)."
 
 - When `language` == "zh" (Traditional Chinese ONLY):
+  - Place mentioned but unresolved: "請問要送到床邊、沙發，還是書桌？"
   - Item invalid only: "請提供固體顆粒狀的物品，例如紅豆、綠豆、玉米粒或小糖果。"
   - Amount invalid or > 0.8: "請提供合理的份量，為避免灑出最高只到八分滿，例如小份、半滿或八分滿（範圍為 0.1 至 0.8）。"
   - Both invalid: "請提供固體顆粒狀的物品（例如紅豆或小糖果）以及八分滿以內的份量（例如小份、半滿或八分滿）。"
 """
+
+
+# A narrow fallback for plain rice if the model drops it as non-granular.
+# Require noun-phrase boundaries so "price", "rice milk", "rice flour",
+# "cooked rice" and 玉米 do not turn into an order for rice.
+_RICE_EN = re.compile(
+    r"(?:^|[,.!?，。！？] *|\b(?:of|some|little|few|much|more|half|small|medium|large|"
+    r"me|bring|get|give|want|need|like|have|the|please|portion|cup|full) +|% *)"
+    r"(?:(?:uncooked|raw|dry|plain|white|brown) +)*rice(?: +grains?)?"
+    r"(?=$|[,.!?，。！？]| +\d+ *%| +(?:please|to|at|by|in|on|for|here|over|thanks|half)\b)"
+)
+_RICE_ZH = re.compile(
+    r"(?:^|[，。！？,.!?拿取給给要杯份滿满點点些量的%]) *(白米|生米|大米|米粒|米)"
+    r"(?=$|[，。！？,.!?送到放給给在謝谢吧嗎吗])"
+)
+
+
+def rice_item_fallback(transcript: str, language: str) -> str | None:
+    """Recover a clear request for loose rice without inferring any quantity."""
+    text = " ".join(transcript.casefold().replace("’", "'").split())
+    if re.search(r"\b(?:cancel|instead of|except)\b|取消", text):
+        return None
+    # An earlier sentence such as "I'm not feeling well." is not a refusal.
+    for sentence in re.split(r"[.!?。！？]+", text):
+        sentence = sentence.strip()
+        if re.search(r"\b(?:no|not|never|without|don't|dont)\b|不要|不用|別拿|别拿", sentence):
+            continue
+        if _RICE_EN.search(sentence):
+            return "rice" if language == "en" else "米"
+        match = _RICE_ZH.search(sentence)
+        if match:
+            return match.group(1) if language == "zh" else "rice"
+    return None
 
 
 SMALL_AMOUNTS = {
@@ -1063,8 +1195,38 @@ def transcribe(
     return text
 
 
-def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
+def parse_request(
+    client: OpenAI,
+    transcript: str,
+    *,
+    pending: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Extract fields with the LLM, then independently validate the result."""
+    schema = make_parser_schema()
+    if pending is not None:
+        # Only a validated item and portion awaiting a destination may be reused.
+        if (
+            not pending.get("item")
+            or not pending.get("amount")
+            or validate_fill_ratio(pending.get("amount_ratio")) is None
+            or pending.get("location") is not None
+        ):
+            raise ValueError("Expected a validated request missing only its location.")
+        location = extract_location(transcript)
+        if location and _location_text(transcript) in LOCATION_ALIASES[location]:
+            return _with_location(pending, location)
+        # Distinguish a free-form answer from a new (possibly invalid) order.
+        # This field is internal to the model, never written to command.json.
+        schema["properties"]["location_reply"] = {
+            "type": "boolean",
+            "description": (
+                "The robot just asked where to deliver an existing order. True if "
+                "this only answers that question, even with an unsupported or unclear "
+                "place. False for a new order, changed item or portion, or cancellation."
+            ),
+        }
+        schema["required"].append("location_reply")
+
     completion = client.chat.completions.create(
         model=PARSER_MODEL,
         temperature=0,
@@ -1075,9 +1237,9 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
         response_format={
             "type": "json_schema",
             "json_schema": {
-                "name": "mira_item_fill_level_extraction",
+                "name": "mira_delivery_request",
                 "strict": True,
-                "schema": make_parser_schema(),
+                "schema": schema,
             },
         },
     )
@@ -1088,15 +1250,27 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
 
     parsed = json.loads(content)
 
+    # Never resolve a conflict or an unclear follow-up by silently selecting bed.
+    matches = _location_matches(transcript)
+    location = parsed.get("location")
+    if len(matches) != 1 or location not in matches:
+        location = None
+    if pending is not None and parsed.get("location_reply") is True:
+        return _with_location(pending, location)
+
+    if not matches and parsed.get("location_mentioned") is False and parsed.get("location") is None:
+        location = DEFAULT_LOCATION
+
     # Validate the item independently of the model's status field.
+    detected_lang = "en" if parsed.get("language") == "en" else "zh"
     raw_item = parsed.get("item")
     item_is_granular = parsed.get("item_is_granular") is True
-    valid_item = (
-        item_is_granular
-        and isinstance(raw_item, str)
-        and bool(raw_item.strip())
-    )
-    item = raw_item.strip() if valid_item else None
+    item = raw_item.strip() if item_is_granular and isinstance(raw_item, str) else None
+    if not item:
+        item = rice_item_fallback(transcript, detected_lang)
+    elif detected_lang == "en" and item.casefold() == "rice":
+        item = "rice"
+    valid_item = item is not None
 
     # Validate the ratio in Python. Do not trust the model's status.
     amount_ratio = validate_fill_ratio(parsed.get("amount_ratio"))
@@ -1118,36 +1292,31 @@ def parse_request(client: OpenAI, transcript: str) -> dict[str, Any]:
             amount, amount_ratio = fallback
             valid_amount = True
 
-    detected_lang = "en" if parsed.get("language") == "en" else "zh"
-
-    if valid_item and valid_amount:
-        return {
-            "language": detected_lang,
-            "status": "extracted",
-            "item": item,
-            "amount": amount,
-            "amount_ratio": amount_ratio,
-            "clarification": "",
-        }
-
     is_en = detected_lang == "en"
-    item_msg = ITEM_CLARIFICATION_EN if is_en else ITEM_CLARIFICATION_ZH
-    amount_msg = AMOUNT_CLARIFICATION_EN if is_en else AMOUNT_CLARIFICATION_ZH
-
     clarification_parts: list[str] = []
     if not valid_item:
-        clarification_parts.append(item_msg)
+        clarification_parts.append(ITEM_CLARIFICATION_EN if is_en else ITEM_CLARIFICATION_ZH)
     if not valid_amount:
-        clarification_parts.append(amount_msg)
+        clarification_parts.append(AMOUNT_CLARIFICATION_EN if is_en else AMOUNT_CLARIFICATION_ZH)
+    if location is None:
+        clarification_parts.append(LOCATION_CLARIFICATION_EN if is_en else LOCATION_CLARIFICATION_ZH)
 
     return {
         "language": detected_lang,
-        "status": "needs_clarification",
+        "status": "needs_clarification" if clarification_parts else "extracted",
         "item": item,
         "amount": amount,
         "amount_ratio": amount_ratio if valid_amount else None,
+        "location": location,
         "clarification": " ".join(clarification_parts),
     }
+
+
+def _with_location(pending: dict[str, Any], location: str | None) -> dict[str, Any]:
+    """Keep the confirmed item, amount and original language across retries."""
+    if location is None:
+        return pending.copy()
+    return {**pending, "location": location, "status": "extracted", "clarification": ""}
 
 
 def build_extraction_json(
@@ -1164,13 +1333,14 @@ def build_extraction_json(
         "item": parsed["item"],
         "amount": parsed["amount"],
         "amount_ratio": parsed["amount_ratio"],
+        "location": parsed["location"],
         "clarification": parsed["clarification"],
     }
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Microphone command to granular item and fill-level JSON"
+        description="Microphone command to item, fill level and delivery location JSON"
     )
     input_group = parser.add_mutually_exclusive_group()
     input_group.add_argument(

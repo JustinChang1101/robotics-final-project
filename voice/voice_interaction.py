@@ -17,6 +17,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import voice_to_vla_json as vtv
 
 COMMAND_JSON_PATH = SCRIPT_DIR / "command.json"
+LOCATION_NAMES_ZH = {"bed": "床邊", "sofa": "沙發", "desk": "書桌"}
 
 # 自動偵測目前是否為 Windows 系統
 IS_WINDOWS = platform.system() == "Windows"
@@ -100,9 +101,11 @@ def run_voice_command_loop():
         print(f"[初始化] 環境背景音量校準完成（RMS={ambient_rms:.4f}）")
 
     # 開場白（曉臻模型本身支援中英夾雜發音，讓使用者知道中英文都能講）
-    speak("Hello, I am MIRA. 請問需要拿什麼東西？", lang="zh")
+    speak("Hello, I am MIRA. 請問需要拿什麼、多少，送到哪裡？", lang="zh")
     time.sleep(POST_SPEAK_DELAY_SEC)
 
+    pending = None
+    request_text = ""
     while True:
         with tempfile.TemporaryDirectory(prefix="mira_voice_") as temp_dir:
             audio_path = Path(temp_dir) / "command.wav"
@@ -129,13 +132,16 @@ def run_voice_command_loop():
 
             try:
                 transcript = vtv.transcribe(client, audio_path, language=None)
-                parsed = vtv.parse_request(client, transcript)
+                parsed = vtv.parse_request(client, transcript, pending=pending)
             except vtv.EmptyTranscriptError:
                 print(
                     "[提示] Whisper 未辨識到文字，請靠近麥克風或確認音量後再說一次。",
                     file=sys.stderr,
                 )
-                speak("抱歉我沒聽清楚，請再說一次物品和份量。", lang="zh")
+                if pending:
+                    speak(pending["clarification"], lang=pending["language"])
+                else:
+                    speak("抱歉我沒聽清楚，請再說一次物品、份量和地點。", lang="zh")
                 time.sleep(POST_SPEAK_DELAY_SEC)
                 continue
             except Exception as exc:
@@ -145,30 +151,15 @@ def run_voice_command_loop():
                 )
                 raise SystemExit(1) from exc
 
+        # Only the latest reply is checked for a destination. Keep the initial
+        # request in the JSON so the item and amount are still traceable.
+        if pending and all(
+            parsed[key] == pending[key] for key in ("item", "amount", "amount_ratio")
+        ):
+            transcript = request_text + "\n" + transcript
+        else:
+            request_text = transcript
         data = vtv.build_extraction_json(transcript, parsed)
-        COMMAND_JSON_PATH.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-
-        transcript = data.get("transcript", "")
-        status = data.get("status")
-        item = data.get("item")
-        amount = data.get("amount")
-        amount_ratio = data.get("amount_ratio")
-        clarification = data.get("clarification", "")
-
-        print("-" * 50)
-        print(f"[接收到文字 (transcript)]: {transcript}")
-        print(
-            f"[解析結果] status={status} | item={item} | "
-            f"amount={amount} (ratio={amount_ratio})"
-        )
-        if clarification:
-            print(f"[追問內容 (clarification)]: {clarification}")
-        print("-" * 50)
-
-        # 自動判斷使用者剛剛講的是中文還是英文（優先使用 LLM 判定的語系並存回 JSON）
         user_lang = data.get("language") or detect_language(transcript)
         data["language"] = user_lang
         COMMAND_JSON_PATH.write_text(
@@ -176,15 +167,34 @@ def run_voice_command_loop():
             encoding="utf-8",
         )
 
+        status = data.get("status")
+        item = data.get("item")
+        amount = data.get("amount")
+        amount_ratio = data.get("amount_ratio")
+        location = data["location"]
+        clarification = data.get("clarification", "")
+
+        print("-" * 50)
+        print(f"[接收到文字 (transcript)]: {transcript}")
+        print(
+            f"[解析結果] status={status} | item={item} | "
+            f"amount={amount} (ratio={amount_ratio}) | location={location}"
+        )
+        if clarification:
+            print(f"[追問內容 (clarification)]: {clarification}")
+        print("-" * 50)
+
         # 情況 A：指令不完整或不支援 -> 用同語言唸出 clarification 並重新錄音
-        if status == "needs_clarification" or not item or not amount:
+        if (status != "extracted" or not item or not amount
+                or location not in vtv.LOCATION_ALIASES):
+            pending = parsed if item and amount and location is None else None
             if clarification:
                 reply = clarification
             else:
                 reply = (
-                    "抱歉我沒聽清楚，請再說一次物品和份量。"
+                    "抱歉我沒聽清楚，請再說一次物品、份量和地點。"
                     if user_lang == "zh"
-                    else "Sorry, I did not catch that. Please specify the item and portion."
+                    else "Sorry, please specify the item, portion and delivery location."
                 )
             # 確保語音模型與實際要唸的文字語言一致
             speak(reply, lang=detect_language(reply))
@@ -192,14 +202,13 @@ def run_voice_command_loop():
             continue
 
         # 情況 B：指令完整（status == "extracted"）-> 用同語言複誦確認並結束迴圈
-        if status == "extracted":
-            if user_lang == "zh":
-                confirm_msg = f"好的，確認一下，你要的是{amount}的{item}，我現在過去幫你拿。"
-            else:
-                confirm_msg = f"Got it. You asked for {amount} of {item}. I will get it for you now."
+        if user_lang == "zh":
+            confirm_msg = f"好的，我會把{amount}的{item}送到{LOCATION_NAMES_ZH[location]}。"
+        else:
+            confirm_msg = f"Got it. I'll bring {amount} of {item} to the {location}."
 
-            speak(confirm_msg, lang=user_lang)
-            return data
+        speak(confirm_msg, lang=user_lang)
+        return data
 
 if __name__ == "__main__":
     try:
@@ -207,4 +216,3 @@ if __name__ == "__main__":
         print("最終確認指令，準備傳給 ROS 2 狀態機：", final_command)
     except KeyboardInterrupt:
         print("\n已停止語音互動。")
-    
