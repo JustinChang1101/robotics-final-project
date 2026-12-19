@@ -2,11 +2,11 @@
   "schema_version": "1.0",
   "source": "voice",
   "language": "en",
-  "transcript": "Please bring me half a cup of rice.",
+  "transcript": "Hi Mira, I'm studying in the studying room, and can you bring me some chocolate balls? Thank you.",
   "status": "extracted",
-  "item": "rice",
-  "amount": "half a cup",
-  "amount_ratio": 0.5,
-  "location": "bed",
+  "item": "chocolate ball",
+  "amount": "some",
+  "amount_ratio": 0.3,
+  "location": "desk",
   "clarification": ""
 }

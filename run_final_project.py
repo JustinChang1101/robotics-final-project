@@ -10,7 +10,7 @@ MIRA 期末專題整合主程式 (~/robotics-final-project/run_final_project.py)
   2.5. 確認桌上的 source 是不是使用者要的 (vision/vlm_check.py)
   3. 抵達桌子後：啟動視覺液位估測 (fill_level_estimation/main.py) 並發布 /pause_policy = True
   4. 監控 /pour_done 與 /return_navigation（前三個 ACT 模型由另一台電腦的 deploy_switch.py 自動切換）
-  5. 收到 /return_navigation = True 後，導航返回使用者位置 (handover_zone)
+  5. 收到 /return_navigation = True 後，導航返回使用者位置 (target_waypoint，預設 bed)
   6. 抵達使用者面前後，發布 /handover_start = True 觸發第四個 ACT 遞杯，完成後語音播報結束
 - 另一台電腦 (deploy_switch.py, ROS_DOMAIN_ID=1)：
   - 監聽 /pause_policy、/pour_done、/handover_start，負責切換執行 4 個 ACT 模型並發布 /return_navigation
@@ -61,13 +61,13 @@ from nav_to_goal import navigate_to_waypoint  # noqa: E402
 CONFIG = {
     # 導航站點設定 (對應 navigation/waypoints.yaml)
     "PICKUP_WAYPOINT": "pickup_station",
-    "PICKUP_APPROACH_DIST": 0.40,   # 到達桌子點後往前直線靠近距離 (公尺)
-    "HANDOVER_WAYPOINT": "bed",  # 床邊
+    "PICKUP_APPROACH_DIST": 0.45,   # 到達桌子點後往前直線靠近距離 (公尺)
+    "HANDOVER_WAYPOINT": "bed",     # 未辨識或未提供地點時的預設站點 (床邊)
     "HANDOVER_APPROACH_DIST": 0.00,
 
     # 視覺液位估測設定 (fill_level_estimation/main.py)
     "FILL_WARMUP_SEC": 2.0,         # 啟動 YOLO 視覺後等待幾秒再發 /pause_policy=True，確保相機已開始收圖
-    "FILL_STOP_AFTER_POUR": True,   # 收到 /pour_done=True 後是否關閉視覺節點以釋放 Thor GPU 資源
+    "FILL_STOP_AFTER_POUR": False,   # 收到 /pour_done=True 後是否關閉視覺節點以釋放 Thor GPU 資源
 
     # 第四階段 (遞杯給使用者) 結束判定參數
     "HANDOVER_MIN_SEC": 5.0,        # 發布 /handover_start 後至少等待幾秒才開始判定完成
@@ -86,6 +86,28 @@ CONFIG = {
     "CHEST_IMAGE_TOPIC": "/camera_chest/color/image_raw/decoded",
     "VLM_MODEL": "gpt-4o-mini",
 }
+ITEM_HINTS = [
+    (("chocolate", "巧克力"),
+     "small round chocolate balls (often wrapped in shiny foil, "
+     "sometimes with a black-and-white soccer-ball pattern)"),
+    (("cashew","nut", "cashew nut","堅果","腰果"),
+     "cashew nuts (small pale-yellow curved kidney-shaped nuts)"),
+    (("popcorn", "爆米花"),
+     "popcorn (irregular puffy white or light-yellow pieces)"),
+    (("koala", "bear", "無尾熊", "小熊"),
+     "small light-brown koala-face biscuits (bite-sized cookies printed with koala faces)"),
+    (("bone", "骨頭", "dog biscuit"),
+     "small bone-shaped biscuits (light-brown dog-bone shaped cookies)"),
+]
+
+
+def describe_item(item: str) -> str:
+    """Item name from command.json -> a visual description for the VLM prompt."""
+    text = item.lower()
+    for keys, description in ITEM_HINTS:
+        if any(k in text for k in keys):
+            return description
+    return item
 # ==============================================================================
 
 
@@ -160,8 +182,13 @@ class MiraOrchestratorNode(Node):
         domain_id = os.environ.get("ROS_DOMAIN_ID", "未設定")
         print(f"  • 目前 ROS_DOMAIN_ID = {domain_id} (預期為 1)")
 
-        # 等待 1.5 秒收集網路節點探索資訊
-        self.spin_sleep(1.5)
+        for _ in range(10):  # 最多等 5 秒
+            self.spin_sleep(0.5)
+            if (
+                self.count_subscribers("/piper_joint_cmd") > 0
+                and self.count_publishers("/piper_joint_states") > 0
+            ):
+                break
 
         arm_subs = self.count_subscribers("/piper_joint_cmd")
         state_pubs = self.count_publishers("/piper_joint_states")
@@ -325,6 +352,7 @@ def pause_if_requested(step_mode: bool, next_step_desc: str):
     if step_mode:
         input(f"\n>>> [單步確認模式] 按下 Enter 鍵開始執行：{next_step_desc} ...")
 
+
 def check_source_matches(node, item: str) -> bool:
     """用 VLM 判斷桌上的 source 容器是否為使用者要的 item。True = 通過"""
     on_error = CONFIG["SOURCE_CHECK_ON_ERROR"] == "continue" # continue : 錯誤不會有其他動作繼續執行 或 stop : 錯誤就停止任務
@@ -337,13 +365,16 @@ def check_source_matches(node, item: str) -> bool:
 
         from openai import OpenAI
 
+        what = describe_item(item)
+
         prompt = (
-            f'The user asked for "{item}". The image is from a robot standing at a table. '
+            f'The user asked for {what}. The image is from a robot standing at a table. '
             "There are two similar transparent measuring cups with black handles. "
             "The SOURCE cup is the larger one, and its black handle points to the right. "
             "The other cup is smaller, its black handle points to the left, and it is only "
             "the receiving cup: ignore it completely. "
-            f"Look only at the SOURCE cup. Does it contain {item}? "
+            f"Look only at the SOURCE cup. Does it contain {what}? "
+            "Ignore how much is inside and whether the items are wrapped. "
             "Answer with exactly one word: yes or no."
         )
         b64 = base64.b64encode(jpeg).decode()
@@ -354,17 +385,18 @@ def check_source_matches(node, item: str) -> bool:
                     "role": "user",
                     "content": [
                         {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}},
                     ],
                 }
             ],
         )
         answer = (resp.choices[0].message.content or "").strip().lower()
-        print(f"[階段 2.5] VLM 回答: {answer!r} (item={item!r})")
+        print(f"[階段 2.5] VLM 回答: {answer!r} (item={item!r}, what={what!r})")
         return answer.startswith("yes")
     except Exception as exc:
         print(f"[階段 2.5] 檢查發生錯誤：{exc} (依設定處理，通過={on_error})")
         return on_error
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="MIRA 期末專題整合控制主程式 (搭配 deploy_switch.py)")
@@ -423,10 +455,7 @@ def main() -> int:
         )
         target_ratio = float(voice_data.get("amount_ratio", 0.5))
         target_ratio = min(max(target_ratio, 0.1), 0.8)
-        print(
-            f"[階段 1 完成] 目標物品='{item}', 份量='{amount}' "
-            f"(目標液位比例={target_ratio:.2f}, 語言='{user_lang}')"
-        )
+
         LOCATION_TO_WAYPOINT = {
             "bed": "bed", "room": "bed", "bedroom": "bed",
             "床": "bed", "床邊": "bed", "房間": "bed",
@@ -435,19 +464,19 @@ def main() -> int:
             "desk": "desk", "workspace": "desk", "work space": "desk",
             "書桌": "desk", "工作空間": "desk",
         }
-        LOCATION_NAME_ZH = {"bed": "床邊", "sofa": "沙發", "desk": "書桌"}
 
         raw_loc = str(voice_data.get("location") or "").strip().lower()
         target_waypoint = LOCATION_TO_WAYPOINT.get(raw_loc)
-
-        if target_waypoint and not args.skip_voice:
-            if user_lang == "zh":
-                speak(f"好的，完成後會送到{LOCATION_NAME_ZH[target_waypoint]}。", lang="zh")
-            else:
-                speak(f"Okay, I will bring it to the {target_waypoint}.", lang="en")
+        if target_waypoint:
+            print(f"[地點] 導航目標站點='{target_waypoint}' (來源欄位='{raw_loc}')")
         else:
             target_waypoint = CONFIG["HANDOVER_WAYPOINT"]
-            print(f"[地點] 未辨識到地點 ('{raw_loc}')，預設導航至 '{target_waypoint}'")
+            print(f"[地點] 未辨識或未提供地點 ('{raw_loc}')，預設導航至 '{target_waypoint}'")
+
+        print(
+            f"[階段 1 完成] 目標物品='{item}', 份量='{amount}' "
+            f"(目標液位比例={target_ratio:.2f}, 語言='{user_lang}', 目標地點='{target_waypoint}')"
+        )
 
         # ======================================================================
         # 階段 2：導航前往工作桌 (Navigation -> pickup_station)
@@ -493,12 +522,12 @@ def main() -> int:
             print("[階段 2.5 完成] 桌上的材料正確，繼續執行。")
 
         # ======================================================================
-        # 階段 3：啟動視覺液位監控 & 發布 /pause_policy=True 觸發前三階段 ACT
+        # 階段 3：啟動視覺液位監控 & 發布 /pause_policy=False 觸發前三階段 ACT
         #         並等待 /return_navigation = True
         # ======================================================================
         pause_if_requested(
             args.step_by_step,
-            "階段 3：啟動視覺液位估測，並發布 /pause_policy = True 啟動前三個 ACT 模型",
+            "階段 3：啟動視覺液位估測，並發布 /pause_policy = False 啟動前三個 ACT 模型",
         )
         print("\n" + "=" * 68)
         print(f"[階段 3/5] 啟動視覺液位監控 (目標 {target_ratio*100:.0f}%) 並觸發 deploy_switch.py...")
@@ -579,7 +608,7 @@ def main() -> int:
             fill_proc = None
 
         # ======================================================================
-        # 階段 4：導航返回使用者位置 (Navigation -> handover_zone)
+        # 階段 4：導航返回使用者位置 (Navigation -> target_waypoint)
         # ======================================================================
         pause_if_requested(args.step_by_step, f"階段 4：導航返回使用者處 ({target_waypoint})")
         print("\n" + "=" * 68)

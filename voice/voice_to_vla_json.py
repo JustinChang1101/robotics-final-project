@@ -235,6 +235,15 @@ Accept ANY discrete, solid, loose granular or small-piece item (roughly 2 mm to 
   cooked food. In Chinese accept 米, 白米, 生米, 大米 and 米粒 as loose grains.
   Rice milk, rice flour, rice porridge, and explicitly cooked or sticky rice
   are not loose grains. Never extract a negated or incidental mention of rice.
+- For this robot, a request for plain "chocolate" or "chocolates" means small,
+  scoopable solid chocolate pieces. Set item="chocolate" and item_is_granular=true,
+  even when the portion is missing. For Chinese "巧克力" use item="巧克力".
+  Specifically, "chocolate ball" and "chocolate balls" are valid small solid
+  candies. Always use item="chocolate ball" for either English form and
+  item="巧克力球" for Chinese. Do not shorten this item to "chocolate".
+  Keep explicit names such as "chocolate chips", "chocolate beans" and "巧克力豆".
+  Reject hot chocolate, chocolate milk, syrup, powder, melted chocolate and
+  whole chocolate bars. Do not infer chocolate from a negated request.
 - Disambiguation rule for sugar/candy: Treat general terms like "sugar", "candy", "糖", or "糖果" as valid small granular candies/sugar pieces (`item_is_granular=true`), UNLESS the user explicitly specifies fine powder ("powdered sugar", "flour", "糖粉", "麵粉") or liquid ("syrup", "糖漿").
 
 Reject items that are:
@@ -270,6 +279,10 @@ quantities, including when the item is missing or invalid.
 Examples:
 - "Please bring me half a cup of rice." -> item="rice", item_is_granular=true, amount="half a cup", amount_ratio=0.5, location_mentioned=false, location=null.
 - "Rice, please." -> item="rice", item_is_granular=true, amount=null, amount_ratio=null. Ask only for the portion.
+- "Please bring me half a cup of chocolate." -> item="chocolate", item_is_granular=true, amount="half a cup", amount_ratio=0.5, location_mentioned=false, location=null.
+- "拿半杯巧克力到客廳" -> item="巧克力", item_is_granular=true, amount="半杯", amount_ratio=0.5, location="sofa".
+- "Bring me a few chocolate balls to the sofa." -> item="chocolate ball", item_is_granular=true, amount="a few", amount_ratio=0.3, location="sofa".
+- "Chocolate ball, please." -> item="chocolate ball", item_is_granular=true, amount=null, amount_ratio=null. Ask only for the portion.
 - "some rice", "a littlle sugar", "一點紅豆", "綠豆，一點點", "幫我拿一些些紅豆" -> amount_ratio=0.3.
 - "Bring me a few chocolate beans to the sofa" -> amount="a few", amount_ratio=0.3, location="sofa", status="extracted".
 - "some water" -> item=null, amount="some", amount_ratio=0.3, status="needs_clarification".
@@ -335,23 +348,33 @@ Generate `clarification` STRICTLY in the detected `language`:
 """
 
 
-# A narrow fallback for plain rice if the model drops it as non-granular.
-# Require noun-phrase boundaries so "price", "rice milk", "rice flour",
-# "cooked rice" and 玉米 do not turn into an order for rice.
-_RICE_EN = re.compile(
+# Recover a missed item only at phrase boundaries. This excludes unrelated
+# words and products such as "price", "rice milk", "hot chocolate" and 玉米.
+_GRANULAR_ITEM_EN = re.compile(
     r"(?:^|[,.!?，。！？] *|\b(?:of|some|little|few|much|more|half|small|medium|large|"
     r"me|bring|get|give|want|need|like|have|the|please|portion|cup|full) +|% *)"
-    r"(?:(?:uncooked|raw|dry|plain|white|brown) +)*rice(?: +grains?)?"
+    r"(?:(?P<rice>(?:(?:uncooked|raw|dry|plain|white|brown) +)*rice(?: +grains?)?)"
+    r"|(?P<chocolate>chocolate(?:s|[ -]?balls?| +(?:beans?|chips?|pieces?))?))"
     r"(?=$|[,.!?，。！？]| +\d+ *%| +(?:please|to|at|by|in|on|for|here|over|thanks|half)\b)"
 )
-_RICE_ZH = re.compile(
-    r"(?:^|[，。！？,.!?拿取給给要杯份滿满點点些量的%]) *(白米|生米|大米|米粒|米)"
+_GRANULAR_ITEM_ZH = re.compile(
+    r"(?:^|[，。！？,.!?拿取給给要杯份滿满點点些量的%]) *"
+    r"(?:(?P<rice>白米|生米|大米|米粒|米)|(?P<chocolate>巧克力[豆粒球]?))"
     r"(?=$|[，。！？,.!?送到放給给在謝谢吧嗎吗])"
 )
 
 
-def rice_item_fallback(transcript: str, language: str) -> str | None:
-    """Recover a clear request for loose rice without inferring any quantity."""
+def _chocolate_name(name: str, language: str) -> str:
+    """Use one item ID for the singular and plural forms of chocolate ball."""
+    if name == "巧克力球" or re.fullmatch(r"chocolate[ -]?balls?", name):
+        return "chocolate ball" if language == "en" else "巧克力球"
+    if language == "zh":
+        return name if name.startswith("巧克力") else "巧克力"
+    return "chocolate" if name == "chocolates" or name.startswith("巧克力") else name
+
+
+def granular_item_fallback(transcript: str, language: str) -> str | None:
+    """Recover a clear request for rice or chocolate without inferring quantity."""
     text = " ".join(transcript.casefold().replace("’", "'").split())
     if re.search(r"\b(?:cancel|instead of|except)\b|取消", text):
         return None
@@ -360,11 +383,16 @@ def rice_item_fallback(transcript: str, language: str) -> str | None:
         sentence = sentence.strip()
         if re.search(r"\b(?:no|not|never|without|don't|dont)\b|不要|不用|別拿|别拿", sentence):
             continue
-        if _RICE_EN.search(sentence):
-            return "rice" if language == "en" else "米"
-        match = _RICE_ZH.search(sentence)
+        match = _GRANULAR_ITEM_EN.search(sentence)
         if match:
-            return match.group(1) if language == "zh" else "rice"
+            if match.group("rice"):
+                return "rice" if language == "en" else "米"
+            return _chocolate_name(match.group("chocolate"), language)
+        match = _GRANULAR_ITEM_ZH.search(sentence)
+        if match:
+            if match.group("rice"):
+                return match.group("rice") if language == "zh" else "rice"
+            return _chocolate_name(match.group("chocolate"), language)
     return None
 
 
@@ -1267,9 +1295,16 @@ def parse_request(
     item_is_granular = parsed.get("item_is_granular") is True
     item = raw_item.strip() if item_is_granular and isinstance(raw_item, str) else None
     if not item:
-        item = rice_item_fallback(transcript, detected_lang)
+        item = granular_item_fallback(transcript, detected_lang)
     elif detected_lang == "en" and item.casefold() == "rice":
         item = "rice"
+    elif item.casefold().startswith(("chocolate", "巧克力")):
+        item = _chocolate_name(item.casefold(), detected_lang)
+        # The model sometimes shortens the spoken product to just "chocolate".
+        if item in {"chocolate", "巧克力"}:
+            spoken = granular_item_fallback(transcript, detected_lang)
+            if spoken in {"chocolate ball", "巧克力球"}:
+                item = spoken
     valid_item = item is not None
 
     # Validate the ratio in Python. Do not trust the model's status.

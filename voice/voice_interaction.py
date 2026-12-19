@@ -21,7 +21,7 @@ LOCATION_NAMES_ZH = {"bed": "床邊", "sofa": "沙發", "desk": "書桌"}
 
 # 自動偵測目前是否為 Windows 系統
 IS_WINDOWS = platform.system() == "Windows"
-MIC_DEVICE = "1" if IS_WINDOWS else "37"  # 把1換成你自己筆電的麥克風編號，36是MIRA的麥克風編號，請用 arecord -l 查詢
+MIC_DEVICE = "1" if IS_WINDOWS else "36"  # 把1換成你自己筆電的麥克風編號，36是MIRA的麥克風編號，請用 arecord -l 查詢
 PLAY_CMD = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"] if IS_WINDOWS else ["paplay"]
 
 # 語音持續聆聽與自動結束偵測參數
@@ -101,7 +101,7 @@ def run_voice_command_loop():
         print(f"[初始化] 環境背景音量校準完成（RMS={ambient_rms:.4f}）")
 
     # 開場白（曉臻模型本身支援中英夾雜發音，讓使用者知道中英文都能講）
-    speak("Hello, I am MIRA. 請問需要拿什麼、多少，送到哪裡？", lang="zh")
+    speak("Hello, I am MIRA. How can I help you?", lang="zh")
     time.sleep(POST_SPEAK_DELAY_SEC)
 
     pending = None

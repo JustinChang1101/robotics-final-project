@@ -1,7 +1,7 @@
 waypoints:
   pickup_station:
     x: -0
-    y: -4.420
+    y: -4.520
     z: 1.00
     w: -0
   bed:
