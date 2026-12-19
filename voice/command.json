@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "source": "voice",
   "language": "en",
-  "transcript": "Hi Mira, I'm studying in the studying room, and can you bring me some chocolate balls? Thank you.",
+  "transcript": "Hi Mira, I'm study at the study room. Can you bring me some chocolate balls? Thank you.",
   "status": "extracted",
   "item": "chocolate ball",
   "amount": "some",

@@ -222,6 +222,10 @@ The model name is `act_` + the dataset name unless noted otherwise.
 | `piper_pour_rice_pour2` | Pour part of the 96-episode split (cut fixed: later after `pour_done` triggers) |
 | `piper_pour_rice_return2` | Return part of the 96-episode split (same fix) |
 | `piper_pour_rice_1215` | 50 episodes, messier positions (8-D) |
+| `piper_pour_rice_return_205` | 205 episodes |
+| `piper_pour_rice_pour_205` | 205 episodes |
+| `piper_pour_rice_return_1218` | 59 episodes |
+| `piper_pour_rice_pour_1218` | 59 episodes |
 
 **Policy 3 (pick the sink cup)**
 
@@ -230,6 +234,8 @@ The model name is `act_` + the dataset name unless noted otherwise.
 | `piper_pick_sinkcup_160` | 160 episodes, merged training set |
 | `piper_pick_sinkcup_1208` | Picks the small transparent cup |
 | `piper_give_sinkcup_1215` (model `act_pick_sinkcup_1215`) | Picks the sink cup (wrongly named), 60 episodes |
+| `piper_pick_sinkcup_1219` | 45 episodes |
+| `piper_pick_sinkcup_205` | 205 episodes |
 
 **Policy 4 (hand over)**
 
@@ -241,6 +247,7 @@ The model name is `act_` + the dataset name unless noted otherwise.
 | `piper_give_cup_1211_teleop` | On the bed, improved with teleoperation, 11 episodes |
 | `piper_give_cup_merged_living_room` (model `act_piper_give_cup_different_env`) | 110 episodes, merged sofa and bed data, no teleoperation |
 | `piper_give_cup_merged_teleop` | 71 episodes, merged bed data and teleoperation |
+| `piper_give_cup_3different_env` | 221 episodes |
 
 ### Move recordings to proart
 

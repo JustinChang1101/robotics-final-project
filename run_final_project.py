@@ -61,7 +61,7 @@ from nav_to_goal import navigate_to_waypoint  # noqa: E402
 CONFIG = {
     # 導航站點設定 (對應 navigation/waypoints.yaml)
     "PICKUP_WAYPOINT": "pickup_station",
-    "PICKUP_APPROACH_DIST": 0.45,   # 到達桌子點後往前直線靠近距離 (公尺)
+    "PICKUP_APPROACH_DIST": 0.5,   # 到達桌子點後往前直線靠近距離 (公尺)
     "HANDOVER_WAYPOINT": "bed",     # 未辨識或未提供地點時的預設站點 (床邊)
     "HANDOVER_APPROACH_DIST": 0.00,
 
@@ -70,8 +70,8 @@ CONFIG = {
     "FILL_STOP_AFTER_POUR": False,   # 收到 /pour_done=True 後是否關閉視覺節點以釋放 Thor GPU 資源
 
     # 第四階段 (遞杯給使用者) 結束判定參數
-    "HANDOVER_MIN_SEC": 5.0,        # 發布 /handover_start 後至少等待幾秒才開始判定完成
-    "HANDOVER_STILL_HOLD_SEC": 1.5, # 手臂遞出定點保持靜止幾秒視為遞杯完成
+    "HANDOVER_MIN_SEC": 3.0,        # 發布 /handover_start 後至少等待幾秒才開始判定完成
+    "HANDOVER_STILL_HOLD_SEC": 0.1, # 手臂遞出定點保持靜止幾秒視為遞杯完成
     "HANDOVER_TIMEOUT_SEC": 20.0,   # 遞杯階段最大等待秒數上限
     "ARM_JOINTS": [
         "piper_joint1", "piper_joint2", "piper_joint3",
