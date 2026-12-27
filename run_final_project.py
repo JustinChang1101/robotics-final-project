@@ -71,7 +71,7 @@ CONFIG = {
 
     # 第四階段 (遞杯給使用者) 結束判定參數
     "HANDOVER_MIN_SEC": 3.0,        # 發布 /handover_start 後至少等待幾秒才開始判定完成
-    "HANDOVER_STILL_HOLD_SEC": 0.1, # 手臂遞出定點保持靜止幾秒視為遞杯完成
+    "HANDOVER_STILL_HOLD_SEC": 1.5, # 手臂遞出定點保持靜止幾秒視為遞杯完成
     "HANDOVER_TIMEOUT_SEC": 20.0,   # 遞杯階段最大等待秒數上限
     "ARM_JOINTS": [
         "piper_joint1", "piper_joint2", "piper_joint3",

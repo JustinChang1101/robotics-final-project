@@ -18,6 +18,11 @@ import voice_to_vla_json as vtv
 
 COMMAND_JSON_PATH = SCRIPT_DIR / "command.json"
 LOCATION_NAMES_ZH = {"bed": "床邊", "sofa": "沙發", "desk": "書桌"}
+# Keep the short JSON labels for downstream matching and use food names in speech.
+SPOKEN_ITEM_NAMES = {
+    "bone biscuit": "bone biscuits",
+    "chocolate ball": "chocolate balls", "無尾熊": "無尾熊餅乾", "骨頭": "骨頭餅乾",
+}
 
 # 自動偵測目前是否為 Windows 系統
 IS_WINDOWS = platform.system() == "Windows"
@@ -202,10 +207,13 @@ def run_voice_command_loop():
             continue
 
         # 情況 B：指令完整（status == "extracted"）-> 用同語言複誦確認並結束迴圈
+        spoken_item = SPOKEN_ITEM_NAMES.get(item, item)
         if user_lang == "zh":
-            confirm_msg = f"好的，我會把{amount}的{item}送到{LOCATION_NAMES_ZH[location]}。"
+            confirm_msg = f"好的，我會把{amount}的{spoken_item}送到{LOCATION_NAMES_ZH[location]}。"
         else:
-            confirm_msg = f"Got it. I'll bring {amount} of {item} to the {location}."
+            # "some popcorn" and "a few nuts" do not need an extra "of".
+            joiner = " of " if amount.casefold().endswith(("cup", "portion", "lot", "bit", "couple")) else " "
+            confirm_msg = f"Got it. I'll bring {amount}{joiner}{spoken_item} to the {location}."
 
         speak(confirm_msg, lang=user_lang)
         return data

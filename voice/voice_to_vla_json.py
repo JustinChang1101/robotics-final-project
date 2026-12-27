@@ -74,6 +74,53 @@ LOCATION_CLARIFICATION_EN = "Where should I bring it? To the bed, the sofa, or t
 
 DEFAULT_LOCATION = "bed"  # 僅在完全沒提到地點時使用
 
+# (English and Traditional Chinese JSON names, extra spoken aliases, visual description).
+# Both the prompt and the local fallback use this list. It is not an exclusive list.
+PROJECT_ITEMS = (
+    (
+        ("chocolate", "巧克力"), ("chocolates",),
+        "small round chocolate balls (often wrapped in shiny foil, "
+        "sometimes with a black-and-white soccer-ball pattern)",
+    ),
+    (
+        ("nuts", "腰果"),
+        ("nut", "cashew nut", "堅果", "cashews", "cashew", "cashew nuts", "坚果"),
+        "cashew nuts (small pale-yellow curved kidney-shaped nuts)",
+    ),
+    (
+        ("popcorn", "爆米花"), ("pop corn", "popcorns"),
+        "popcorn (irregular puffy white or light-yellow pieces)",
+    ),
+    (
+        ("koala cookies", "無尾熊"),
+        ("bear", "小熊", "koalas", "bears", "koala biscuit", "koala biscuits",
+         "koala cookie", "koala", "bear biscuit", "bear biscuits",
+         "bear cookie", "bear cookies", "koala-face biscuits", "小熊餅乾",
+         "無尾熊餅乾", "无尾熊", "小熊饼干", "无尾熊饼干"),
+        "small light-brown koala-face biscuits (bite-sized cookies printed with koala faces)",
+    ),
+    (
+        ("bone biscuit", "骨頭"),
+        ("dog biscuit", "dog biscuits", "bones", "bone", "bone biscuits",
+         "bone-shaped biscuit", "bone-shaped biscuits", "dog bone", "dog bones",
+         "骨頭餅乾", "狗餅乾", "骨头", "骨头饼干", "狗饼干"),
+        "small bone-shaped biscuits (light-brown dog-bone shaped cookies)",
+    ),
+)
+_ITEM_NAMES = {
+    alias: names
+    for names, aliases, _ in PROJECT_ITEMS
+    for alias in (*names, *aliases)
+}
+
+
+def _project_name(alias: str, language: str) -> str | None:
+    names = _ITEM_NAMES.get(" ".join(alias.casefold().split()))
+    if not names:
+        return None
+    return names[0] if language == "en" else names[1]
+
+
 # Keep navigation IDs fixed. Add new spoken aliases here, including STT variants.
 LOCATION_ALIASES = {
     "bed": (
@@ -90,7 +137,7 @@ LOCATION_ALIASES = {
         "desk", "study room", "studying room", "studyroom", "studyingroom",
         "study", "reading room", "office", "home office", "computer desk",
         "work room", "workroom", "workstation", "study table", "writing table",
-        "computer table", "work table", "書房", "书房", "書桌", "书桌", "讀書室",
+        "computer table", "work table", "worktable", "書房", "书房", "書桌", "书桌", "讀書室",
         "读书室", "辦公室", "办公室", "辦公桌", "办公桌", "電腦桌", "电脑桌",
         "工作桌", "工作室",
     ),
@@ -228,6 +275,19 @@ Do not issue or infer any robot action.
 ==================================================
 
 Accept ANY discrete, solid, loose granular or small-piece item (roughly 2 mm to 3 cm in size) that can reasonably be scooped or poured into a cup/bowl without sticking or dusting.
+These MIRA project items are explicitly accepted. For a requested alias, set
+item_is_granular=true and use the short name for the detected language, even
+if the portion is missing. The descriptions are context, never part of item.
+""" + "\n".join(
+    f"- en={names[0]}, zh={names[1]}. Also called {', '.join(aliases)}. {description}."
+    for names, aliases, description in PROJECT_ITEMS
+) + """
+Use the exact English item names above, including singular/plural forms:
+bear or koala -> "koala cookies", bone or dog biscuit -> "bone biscuit",
+cashew or nut -> "nuts". Match whole names only.
+Do not apply the shortcuts to negatives, unrelated objects, live animals,
+real bones, nut milk, cashew butter, bone broth or other excluded products.
+Other valid granular items remain allowed.
 - Examples include (but are NOT limited to): beans, grains, seeds, nuts, corn kernels, small candies, chocolate beans, small marshmallows, cereal, ice cubes, small building blocks, or small beads.
 - For this robot, "rice" by itself always means loose, uncooked rice grains.
   Set item="rice" and item_is_granular=true for English requests for rice,
@@ -348,19 +408,18 @@ Generate `clarification` STRICTLY in the detected `language`:
 """
 
 
-# Recover a missed item only at phrase boundaries. This excludes unrelated
-# words and products such as "price", "rice milk", "hot chocolate" and 玉米.
-_GRANULAR_ITEM_EN = re.compile(
-    r"(?:^|[,.!?，。！？] *|\b(?:of|some|little|few|much|more|half|small|medium|large|"
-    r"me|bring|get|give|want|need|like|have|the|please|portion|cup|full) +|% *)"
+# Match the most specific complete name first, e.g. "cashew nut" before "cashew".
+_PROJECT_PATTERN = "|".join(re.escape(s) for s in sorted(_ITEM_NAMES, key=len, reverse=True))
+
+# Match the full noun phrase, not "nut" in "coconut" or "bone" in "bone broth".
+_GRANULAR_ITEM_PATTERN = re.compile(
+    r"(?:^|[,.!?，。！？拿取給给要杯份滿满點点些量的%] *|\b(?:of|a|an|some|little|few|much|more|half|small|medium|large|"
+    r"me|bring|get|give|want|need|like|have|the|please|portion|cup|full) +)"
     r"(?:(?P<rice>(?:(?:uncooked|raw|dry|plain|white|brown) +)*rice(?: +grains?)?)"
-    r"|(?P<chocolate>chocolate(?:s|[ -]?balls?| +(?:beans?|chips?|pieces?))?))"
-    r"(?=$|[,.!?，。！？]| +\d+ *%| +(?:please|to|at|by|in|on|for|here|over|thanks|half)\b)"
-)
-_GRANULAR_ITEM_ZH = re.compile(
-    r"(?:^|[，。！？,.!?拿取給给要杯份滿满點点些量的%]) *"
-    r"(?:(?P<rice>白米|生米|大米|米粒|米)|(?P<chocolate>巧克力[豆粒球]?))"
-    r"(?=$|[，。！？,.!?送到放給给在謝谢吧嗎吗])"
+    r"|(?P<rice_zh>白米|生米|大米|米粒|米)"
+    r"|(?P<chocolate>chocolate(?:[ -]?balls?| +(?:beans?|chips?|pieces?))|巧克力[豆粒球])"
+    rf"|(?P<project>{_PROJECT_PATTERN}))"
+    r"(?=$|[,.!?，。！？送到放給给在謝谢吧嗎吗]| +\d+ *%| +(?:please|to|at|by|in|on|for|here|over|thanks|half)\b)"
 )
 
 
@@ -374,7 +433,7 @@ def _chocolate_name(name: str, language: str) -> str:
 
 
 def granular_item_fallback(transcript: str, language: str) -> str | None:
-    """Recover a clear request for rice or chocolate without inferring quantity."""
+    """Recover a clear request for a known item without inferring quantity."""
     text = " ".join(transcript.casefold().replace("’", "'").split())
     if re.search(r"\b(?:cancel|instead of|except)\b|取消", text):
         return None
@@ -383,16 +442,14 @@ def granular_item_fallback(transcript: str, language: str) -> str | None:
         sentence = sentence.strip()
         if re.search(r"\b(?:no|not|never|without|don't|dont)\b|不要|不用|別拿|别拿", sentence):
             continue
-        match = _GRANULAR_ITEM_EN.search(sentence)
-        if match:
-            if match.group("rice"):
-                return "rice" if language == "en" else "米"
-            return _chocolate_name(match.group("chocolate"), language)
-        match = _GRANULAR_ITEM_ZH.search(sentence)
-        if match:
-            if match.group("rice"):
-                return match.group("rice") if language == "zh" else "rice"
-            return _chocolate_name(match.group("chocolate"), language)
+        match = _GRANULAR_ITEM_PATTERN.search(sentence)
+        if not match:
+            continue
+        if match.group("project"):
+            return _project_name(match.group("project"), language)
+        if match.group("rice") or match.group("rice_zh"):
+            return "rice" if language == "en" else (match.group("rice_zh") or "米")
+        return _chocolate_name(match.group("chocolate"), language)
     return None
 
 
@@ -1296,6 +1353,11 @@ def parse_request(
     item = raw_item.strip() if item_is_granular and isinstance(raw_item, str) else None
     if not item:
         item = granular_item_fallback(transcript, detected_lang)
+    elif item.casefold() in {"biscuit", "biscuits", "cookie", "cookies", "餅乾", "饼干"}:
+        # The model may drop the biscuit's shape. Recover it only if spoken.
+        spoken = granular_item_fallback(transcript, detected_lang)
+        if spoken in {_project_name("koala", detected_lang), _project_name("bone", detected_lang)}:
+            item = spoken
     elif detected_lang == "en" and item.casefold() == "rice":
         item = "rice"
     elif item.casefold().startswith(("chocolate", "巧克力")):
@@ -1305,6 +1367,8 @@ def parse_request(
             spoken = granular_item_fallback(transcript, detected_lang)
             if spoken in {"chocolate ball", "巧克力球"}:
                 item = spoken
+    else:
+        item = _project_name(item, detected_lang) or item
     valid_item = item is not None
 
     # Validate the ratio in Python. Do not trust the model's status.

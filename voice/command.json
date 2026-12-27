@@ -2,11 +2,11 @@
   "schema_version": "1.0",
   "source": "voice",
   "language": "en",
-  "transcript": "Hi Mira, I'm study at the study room. Can you bring me some chocolate balls? Thank you.",
+  "transcript": "Hi, Mira, I'm watching TV in the living room. Could you please bring me some nuts?",
   "status": "extracted",
-  "item": "chocolate ball",
+  "item": "nuts",
   "amount": "some",
   "amount_ratio": 0.3,
-  "location": "desk",
+  "location": "sofa",
   "clarification": ""
 }
